@@ -4,6 +4,7 @@ import pandas as pd
 import matplotlib.pyplot as plt 
 import seaborn as sns 
 import io
+import os
 import warnings
 import numpy as np
 from pandas.plotting import scatter_matrix
@@ -34,7 +35,7 @@ st.set_page_config(page_title="Explore Your Dataset", page_icon= ':bar_chart:',
 
 
 with st.sidebar:
-    st.image("https://th.bing.com/th/id/OIP.n6a3CTjh1hTTDlLPnSAEKAHaBA?rs=1&pid=ImgDetMain")
+    st.image(os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", "logo.png"))
     st.title("Automated EDA project")
     st.info ("This project is used to Explore your data set  by easy and interactive dashboard   with preprocessing just upload your data or Explore the project by defult data set (Churn Dataset) :heart_eyes: by:[Mohamed Badr](https://www.linkedin.com/in/mohamed-badr-301378248/?utm_source=share&utm_campaign=share_via&utm_content=profile&utm_medium=android_app) :heart_eyes:")
     file = st.file_uploader("Upload Your Dataset To exlore it and make easy interactive dashboard ,By Defult Churn Data-Set is uploaded ")
