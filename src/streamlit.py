@@ -103,13 +103,6 @@ def _cached_briefing(data):
     return generate_briefing(data, llm_client=_fn)
 
 
-with st.expander("📋 ملخص سريع", expanded=False):
-    try:
-        st.markdown(_cached_briefing(df))
-    except Exception:
-        st.caption("تعذر إنشاء الملخص السريع.")
-
-
 @st.cache_data(show_spinner=False)
 def _cached_questions(key, _df):
     try:
@@ -129,17 +122,24 @@ try:
     _sq = _cached_questions(_sq_key, df)
 except Exception:
     _sq = []
-if _sq and choice == summary_stat:
-    st.markdown("💡 جرّب تسأل:")
-    for q in _sq:
-        if st.button(q, key=f"sq_{hash(q)}"):
-            st.session_state["chat_pending"] = q  # the chat page pops this key (a string) and answers it
-            st.session_state["prefill_question"] = q
-            st.rerun()
+
 
 if choice== summary_stat:
     
     st.image('https://www.datasciencedegreeprograms.net/wp-content/uploads/2021/08/shutterstock_1642441465-2048x1225.jpg')
+    with st.expander("📋 ملخص سريع", expanded=False):
+        try:
+            st.markdown(_cached_briefing(df))
+        except Exception:
+            st.caption("تعذر إنشاء الملخص السريع.")
+    if _sq:
+        st.markdown("💡 جرّب تسأل:")
+        for _i in range(0, len(_sq), 3):  # side by side, 3 per row, wrapping to the next row
+            for _col, q in zip(st.columns(3), _sq[_i:_i + 3]):
+                if _col.button(q, key=f"sq_{hash(q)}"):
+                    st.session_state["chat_pending"] = q  # the chat page pops this key (a string) and answers it
+                    st.session_state["prefill_question"] = q
+                    st.rerun()
     st.header("1-Sample Of Data")
    
     st.dataframe(df.sample())
