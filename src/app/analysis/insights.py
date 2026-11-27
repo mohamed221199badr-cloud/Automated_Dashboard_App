@@ -1,6 +1,11 @@
 """Proactive insights: deterministic detectors, scored and ranked. No LLM, no code execution.
 
 Every insight carries its evidence (the numbers behind the sentence) so it can be checked.
+
+Thresholds differ from the EDA report on purpose: EDA describes the data (outliers at 1.5 x IQR once they reach 5% of rows,
+correlations from |r| 0.5), while Insights only raises what deserves attention (extreme values at 3 x IQR,
+correlations from |r| 0.7). They are named constants below.
+
 A later milestone may rewrite the text of the top insights with an LLM; the ranking never depends on one.
 """
 import warnings
@@ -10,8 +15,11 @@ import numpy as np
 import pandas as pd
 from scipy import stats
 
-from app.analysis.eda import MAX_CATEGORIES, _fmt, prepare
+from app.analysis.common import fmt as _fmt
+from app.analysis.eda import MAX_CATEGORIES, prepare
 
+OUTLIER_IQR_FACTOR = 3.0   # EDA uses 1.5
+CORRELATION_MIN_ABS = 0.7  # EDA uses 0.5
 SEVERITY = [(0.75, "high"), (0.5, "medium"), (0.0, "low")]
 # Max insights per kind in the ranked list, so one noisy detector cannot fill the page.
 KIND_CAP = 3
@@ -78,8 +86,8 @@ def detect_outliers(d, kinds) -> List[Dict[str, Any]]:
         iqr = q3 - q1
         if iqr <= 0:
             continue
-        hi = s[s > q3 + 3 * iqr]
-        lo = s[s < q1 - 3 * iqr]
+        hi = s[s > q3 + OUTLIER_IQR_FACTOR * iqr]
+        lo = s[s < q1 - OUTLIER_IQR_FACTOR * iqr]
         n = len(hi) + len(lo)
         if n:
             pct = 100 * n / len(s)
@@ -91,7 +99,7 @@ def detect_outliers(d, kinds) -> List[Dict[str, Any]]:
     return out
 
 
-def detect_correlations(d, kinds, min_abs=0.7) -> List[Dict[str, Any]]:
+def detect_correlations(d, kinds, min_abs=CORRELATION_MIN_ABS) -> List[Dict[str, Any]]:
     cols = [c for c in d.columns if kinds[c] == "numeric" and d[c].nunique() > 2]
     if len(cols) < 2:
         return []
@@ -138,7 +146,7 @@ def detect_segment_gaps(d, kinds) -> List[Dict[str, Any]]:
                                 f"Typical (median) {m} is {_fmt(means[hi])} for {c} = '{hi}' ({int(sizes[hi]):,} rows) versus {_fmt(means[lo])} for '{lo}' "
                                 f"({int(sizes[lo]):,} rows), {rel} higher.", [m, c],
                                 f"Look into why '{hi}' and '{lo}' behave differently in {m}.",
-                                high=str(hi), low=str(lo), mean_high=float(means[hi]), mean_low=float(means[lo]), effect=float(eps2), p=float(p)))
+                                high=str(hi), low=str(lo), median_high=float(means[hi]), median_low=float(means[lo]), effect=float(eps2), p=float(p)))
     return out
 
 

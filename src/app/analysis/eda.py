@@ -5,6 +5,7 @@ import numpy as np
 import pandas as pd
 from scipy import stats
 
+from app.analysis.common import fmt
 from app.data.profile import column_kind, profile_dataframe
 
 MAX_CATEGORIES = 20
@@ -23,8 +24,7 @@ def prepare(df: pd.DataFrame):
     return d, kinds
 
 
-def _fmt(n) -> str:
-    return f"{n:,.0f}" if abs(n) >= 100 else f"{n:,.2f}".rstrip("0").rstrip(".")
+_fmt = fmt  # kept for older imports
 
 
 def _finding(kind, score, text, **evidence) -> Dict[str, Any]:

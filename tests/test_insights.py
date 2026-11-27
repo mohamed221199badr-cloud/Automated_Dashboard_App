@@ -77,3 +77,15 @@ def test_works_on_default_dataset_without_churn_assumptions():
     res = run_insights(df)
     assert res["insights"]
     assert not res["detector_errors"]
+
+
+def test_segment_gap_evidence_uses_median_names():
+    gap = by_kind(run_insights(sales(), top_n=30), "segment_gap")[0]["evidence"]
+    assert "median_high" in gap and "median_low" in gap and "mean_high" not in gap
+
+
+def test_shared_number_format():
+    from app.analysis.common import fmt
+    from app.analysis import eda
+    assert fmt(1234.5) == "1,234" or fmt(1234.5) == "1,235"
+    assert eda._fmt is fmt
