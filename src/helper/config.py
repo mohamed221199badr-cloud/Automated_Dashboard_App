@@ -13,6 +13,8 @@ class Settings(BaseSettings):
 
     # Optional: the dashboard works without it, only the Gemini "Analysis" buttons need it.
     GOOGLE_API_KEY: Optional[str] = None
+    # Vision-capable, free-tier model (ai.google.dev model list, Nov 2026). Override in src/.env if it changes.
+    GEMINI_MODEL: str = "gemini-3.5-flash-lite"
     FILE_ALLOWED_TYPES: List[str] = ["csv", "xlsx", "xls", "json"]
     FILE_MAX_SIZE: int = 200
 

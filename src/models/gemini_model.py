@@ -17,7 +17,7 @@ def generate_text(image, custom_prompt):
         "max_output_tokens": 4096,
     }
 
-    model = genai.GenerativeModel(model_name="gemini-pro-vision",
+    model = genai.GenerativeModel(model_name=get_settings().GEMINI_MODEL,
                                   generation_config=generation_config)
 
     prompt_parts = [
