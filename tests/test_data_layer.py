@@ -96,3 +96,10 @@ def test_profile_is_json_serialisable_on_bundled_data():
     tc = next(c for c in p["column_profiles"] if c["name"] == "TotalCharges")
     assert tc["kind"] == "numeric_as_text" and tc["unparsable"] > 0
     assert any("TotalCharges" in w for w in p["warnings"])
+
+
+def test_all_empty_column_is_flagged_once_and_not_numeric():
+    df = pd.DataFrame({"a": [1, 2, 3, 4], "notes": [None] * 4})
+    p = profile_dataframe(df)
+    assert next(c for c in p["column_profiles"] if c["name"] == "notes")["kind"] == "empty"
+    assert sum("notes" in w for w in p["warnings"]) == 1

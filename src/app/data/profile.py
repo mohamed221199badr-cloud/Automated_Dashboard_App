@@ -29,6 +29,8 @@ def _numeric_text_share(s: pd.Series) -> float:
 def column_kind(s: pd.Series) -> str:
     n = len(s)
     nunique = s.nunique(dropna=True)
+    if s.notna().sum() == 0:
+        return "empty"
     if pd.api.types.is_bool_dtype(s):
         return "boolean"
     if pd.api.types.is_datetime64_any_dtype(s):
@@ -78,7 +80,7 @@ def profile_dataframe(df: pd.DataFrame) -> Dict[str, Any]:
     if dup:
         warnings.append(f"{dup} duplicate rows.")
     for c in cols:
-        if c["unique"] <= 1 and len(df) > 1:
+        if c["unique"] <= 1 and len(df) > 1 and c["kind"] != "empty":
             warnings.append(f"Column '{c['name']}' has a single value.")
         if c["null_pct"] >= 25:
             warnings.append(f"Column '{c['name']}' is {c['null_pct']}% empty.")
