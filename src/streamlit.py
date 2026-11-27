@@ -23,6 +23,7 @@ from app.data.sql import ReadOnlyDB, SQLConnectionError
 from app.security.sql_guard import SQLNotAllowed
 from helper.config import get_settings
 from helper.auto_briefing import generate_briefing
+from helper.suggested_questions import suggest_questions
 from PIL import Image
         
 # Ignore all warnings
@@ -107,6 +108,28 @@ with st.expander("📋 ملخص سريع", expanded=False):
         st.markdown(_cached_briefing(df))
     except Exception:
         st.caption("تعذر إنشاء الملخص السريع.")
+
+
+@st.cache_data(show_spinner=False)
+def _cached_questions(cols, _df):
+    try:
+        _c = get_client()
+        _fn = (lambda p: _c.generate(p, max_output_tokens=300).text) if _c.available else None
+    except Exception:
+        _fn = None
+    return suggest_questions(_df, llm_client=_fn)
+
+
+try:
+    _sq = _cached_questions(df.columns.to_list(), df)
+except Exception:
+    _sq = []
+if _sq:
+    st.markdown("💡 جرّب تسأل:")
+    for q in _sq:
+        if st.button(q, key=f"sq_{hash(q)}"):
+            st.session_state["prefill_question"] = q
+            st.rerun()
 
 
 if choice== summary_stat:
