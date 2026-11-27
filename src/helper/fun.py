@@ -10,16 +10,13 @@ from models.enums.ResponseSignals import Signals
 from controllers import DataController ,ProjectController
 from PIL import Image
 from models import generate_text
+from helper.config import get_settings
 
 #load the data
-import json
-import os
 import re
-import sqlite3
-import tempfile
 
-DEFAULT_DATASET = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-                               'models', 'WA_Fn-UseC_-Telco-Customer-Churn.csv')
+from app.data.loaders import DEFAULT_DATASET, load_upload
+from app.security.upload_limits import UploadError
 
 
 @st.cache_data(show_spinner=False)
@@ -27,50 +24,18 @@ def _load_default():
     return pd.read_csv(DEFAULT_DATASET)
 
 
-def _read_sqlite(upload):
-    """Read the first table of an uploaded SQLite file (read-only connection)."""
-    with tempfile.NamedTemporaryFile(suffix='.db', delete=False) as tmp:
-        tmp.write(upload.getvalue() if hasattr(upload, 'getvalue') else upload.read())
-        tmp_path = tmp.name
-    try:
-        conn = sqlite3.connect(f"file:{tmp_path}?mode=ro", uri=True)
-        try:
-            tables = [r[0] for r in conn.execute(
-                "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name")]
-            if not tables:
-                raise ValueError("The database has no tables")
-            return pd.read_sql('SELECT * FROM "%s"' % tables[0].replace('"', '""'), conn)
-        finally:
-            conn.close()
-    finally:
-        os.remove(tmp_path)
-
-
 def load_data (path):
+    """Default sample when nothing is uploaded, otherwise the validated upload.
+    Kept as the single entry point so existing callers keep working."""
     if path is None:
         #data_validate
         DataController().validate_uploaded_file(file=DEFAULT_DATASET)
         return _load_default().copy()
-
-    extention = path.name.split('.')[-1].lower()
-
-    if extention == 'csv':
-        data = pd.read_csv(path)
-    elif extention in ("xls", "xlsx"):
-        data = pd.read_excel(path)
-    elif extention == 'json':
-        try:
-            data = pd.read_json(path)
-        except ValueError:
-            path.seek(0)
-            data = pd.json_normalize(json.load(path))
-    elif extention == 'txt':
-        data = pd.read_csv(path, sep=None, engine='python')
-    elif extention in ('db', 'sqlite', 'sqlite3'):
-        data = _read_sqlite(path)
-    else:
-        raise ValueError(Signals.UNSUPPORTED.value)
-    return data
+    try:
+        return load_upload(path, max_mb=get_settings().FILE_MAX_SIZE)
+    except UploadError as e:
+        st.error(str(e))
+        st.stop()
 
 #Explore each feature 
 def feature_insight(df,target):

@@ -9,6 +9,7 @@ import numpy as np
 from pandas.plotting import scatter_matrix
 from helper import *
 from controllers import DataController ,ProjectController
+from app.data.profile import profile_dataframe
 from PIL import Image
         
 # Ignore all warnings
@@ -73,6 +74,21 @@ if choice== summary_stat:
     _fig = drawpivot(p)
     st.pyplot(_fig)
     plt.close(_fig)
+
+    st.header('5-Data Profile')
+    with st.expander("Automatic data profile and quality warnings", expanded=True):
+        prof = profile_dataframe(df)
+        m1, m2, m3, m4 = st.columns(4)
+        m1.metric("Rows", f"{prof['rows']:,}")
+        m2.metric("Columns", prof['columns'])
+        m3.metric("Duplicate rows", prof['duplicate_rows'])
+        m4.metric("Memory (MB)", prof['memory_mb'])
+        for w in prof['warnings']:
+            st.warning(w)
+        if not prof['warnings']:
+            st.success("No data quality warnings.")
+        st.dataframe(pd.DataFrame([{k: v for k, v in c.items() if k in ('name', 'kind', 'dtype', 'null_pct', 'unique')}
+                                   for c in prof['column_profiles']]).set_index('name'))
     
 if choice == general_eda:
     st.title('Exploratory Data analysis')
