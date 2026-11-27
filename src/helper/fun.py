@@ -205,5 +205,8 @@ def describe_img( x,custom_prompt='decribe The img'):
 
 def analysis_button(button_name,x):
     if st.button(f"Analysis The {button_name} Figure"):
-        describe_img( x)
+        try:
+            describe_img( x)
+        except Exception as e:  # missing key, network or model errors must not crash the dashboard
+            st.warning(f"AI analysis is not available: {e}")
         
