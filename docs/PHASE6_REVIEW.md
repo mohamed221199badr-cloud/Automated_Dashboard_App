@@ -1,6 +1,26 @@
-# Phase 6 review: Proactive Insights (UNCOMMITTED)
+# Phase 6 review: Proactive Insights
 
-Status: working tree only. Nothing from Phase 6 is staged, committed, pushed or merged. GitHub main is still 3dec62b. This file is untracked too. Waiting for approval.
+Status update: Phase 6 was committed in b9ce35c with his approval. The 11 issues listed in section 6 were then addressed in two follow-up commits (see "Fix status" below). The text of sections 1 to 8 describes the code as first reviewed; the code listing in section 2 and the test output in section 5 show the current, fixed version.
+
+## Fix status (the issues from section 6)
+
+| # | Issue | Status |
+|---|---|---|
+| 1 | Insights page not in the UI smoke test | Fixed: `tests/test_baseline.py` VIEWS now includes "Proactive Insights" |
+| 2 | Trends monthly only, 6 months minimum, leftover code | Improved: weekly buckets from 8 weeks of data, monthly from 6 months, nothing below 8 weeks; leftover code removed |
+| 3 | Only the first date column used | Improved, not fully solved: the date column with the longest span is used. Still one date column per scan (documented in the docstring) |
+| 4 | Median hides volume changes | Not changed, documented: the typical value is a median on purpose; row volume per period is not analysed |
+| 5 | Repeated segment-gap cards, no multiple-testing control | Repeats fixed: for one measure, category columns that are almost the same grouping (Cramer's V of 0.6 or more) are merged and the weaker ones are listed under `also_explained_by`. Telco went from 3 similar service cards to 1. Multiple-testing correction NOT added (p < 0.001 plus an effect-size floor remain) |
+| 6 | Concentration on non-additive columns, awkward `rows_share` | Fixed: `looks_additive()` skips negative, 0-to-1 bounded, tightly clustered (price-like) and rate/price/score-named columns; `rows_share` simplified. This is a heuristic, not a proof |
+| 7 | Hand-tuned score cut-offs | Not changed. Still heuristic |
+| 8 | `st.cache_data` hashes the whole dataframe | Not changed |
+| 9 | Negative measures skipped in segment gaps | Not changed |
+| 10 | Evidence keys `mean_high`/`mean_low` held medians | Fixed: now `median_high`/`median_low` (test added) |
+| 11 | `rewrite` hook unused | Not changed (for Milestone 7) |
+| Dup | `_fmt` private helper imported across modules | Fixed: shared `app/analysis/common.py` (`fmt`); `eda._fmt` is an alias |
+| Dup | Outlier and correlation thresholds differ from eda.py | Documented, not unified: named constants `OUTLIER_IQR_FACTOR` (3.0 vs EDA 1.5) and `CORRELATION_MIN_ABS` (0.7 vs EDA 0.5) with the reason in the module docstring |
+| Dup | Missing data and duplicates appear in profile and insights | Not changed |
+
 
 ## 1. Phase 6 files (from `git status --short`)
 
@@ -25,8 +45,14 @@ Status: working tree only. Nothing from Phase 6 is staged, committed, pushed or 
 """Proactive insights: deterministic detectors, scored and ranked. No LLM, no code execution.
 
 Every insight carries its evidence (the numbers behind the sentence) so it can be checked.
+
+Thresholds differ from the EDA report on purpose: EDA describes the data (outliers at 1.5 x IQR once they reach 5% of rows,
+correlations from |r| 0.5), while Insights only raises what deserves attention (extreme values at 3 x IQR,
+correlations from |r| 0.7). They are named constants below.
+
 A later milestone may rewrite the text of the top insights with an LLM; the ranking never depends on one.
 """
+import re
 import warnings
 from typing import Any, Dict, List, Optional
 
@@ -34,8 +60,11 @@ import numpy as np
 import pandas as pd
 from scipy import stats
 
-from app.analysis.eda import MAX_CATEGORIES, _fmt, prepare
+from app.analysis.common import fmt as _fmt
+from app.analysis.eda import MAX_CATEGORIES, cramers_v, prepare
 
+OUTLIER_IQR_FACTOR = 3.0   # EDA uses 1.5
+CORRELATION_MIN_ABS = 0.7  # EDA uses 0.5
 SEVERITY = [(0.75, "high"), (0.5, "medium"), (0.0, "low")]
 # Max insights per kind in the ranked list, so one noisy detector cannot fill the page.
 KIND_CAP = 3
@@ -102,8 +131,8 @@ def detect_outliers(d, kinds) -> List[Dict[str, Any]]:
         iqr = q3 - q1
         if iqr <= 0:
             continue
-        hi = s[s > q3 + 3 * iqr]
-        lo = s[s < q1 - 3 * iqr]
+        hi = s[s > q3 + OUTLIER_IQR_FACTOR * iqr]
+        lo = s[s < q1 - OUTLIER_IQR_FACTOR * iqr]
         n = len(hi) + len(lo)
         if n:
             pct = 100 * n / len(s)
@@ -115,7 +144,7 @@ def detect_outliers(d, kinds) -> List[Dict[str, Any]]:
     return out
 
 
-def detect_correlations(d, kinds, min_abs=0.7) -> List[Dict[str, Any]]:
+def detect_correlations(d, kinds, min_abs=CORRELATION_MIN_ABS) -> List[Dict[str, Any]]:
     cols = [c for c in d.columns if kinds[c] == "numeric" and d[c].nunique() > 2]
     if len(cols) < 2:
         return []
@@ -130,6 +159,30 @@ def detect_correlations(d, kinds, min_abs=0.7) -> List[Dict[str, Any]]:
                                     f"{a} and {b} {direction} (rank correlation {r:+.2f}). Correlation alone does not show that one causes the other.",
                                     [a, b], "Use one of them as a lever to test, or drop one from models and reports.", spearman=float(r)))
     return out
+
+
+DUPLICATE_STORY_V = 0.6  # Cramer's V above which two category columns are treated as the same grouping
+
+
+def _drop_same_story(d, found: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """For one measure, keep the strongest category column and drop weaker ones that are almost the same grouping
+    (e.g. 'InternetService' vs 'OnlineSecurity', which mostly just encode 'has internet')."""
+    kept: List[Dict[str, Any]] = []
+    for ins in sorted(found, key=lambda i: -i["score"]):
+        m, c = ins["columns"]
+        dup = False
+        for k in kept:
+            if k["columns"][0] != m:
+                continue
+            other = k["columns"][1]
+            ct = pd.crosstab(d[c].astype(str), d[other].astype(str))
+            if min(ct.shape) > 1 and cramers_v(ct) >= DUPLICATE_STORY_V:
+                dup = True
+                k.setdefault("evidence", {}).setdefault("also_explained_by", []).append(c)
+                break
+        if not dup:
+            kept.append(ins)
+    return kept
 
 
 def detect_segment_gaps(d, kinds) -> List[Dict[str, Any]]:
@@ -162,75 +215,114 @@ def detect_segment_gaps(d, kinds) -> List[Dict[str, Any]]:
                                 f"Typical (median) {m} is {_fmt(means[hi])} for {c} = '{hi}' ({int(sizes[hi]):,} rows) versus {_fmt(means[lo])} for '{lo}' "
                                 f"({int(sizes[lo]):,} rows), {rel} higher.", [m, c],
                                 f"Look into why '{hi}' and '{lo}' behave differently in {m}.",
-                                high=str(hi), low=str(lo), mean_high=float(means[hi]), mean_low=float(means[lo]), effect=float(eps2), p=float(p)))
-    return out
+                                high=str(hi), low=str(lo), median_high=float(means[hi]), median_low=float(means[lo]), effect=float(eps2), p=float(p)))
+    return _drop_same_story(d, out)
+
+
+NON_ADDITIVE_NAME = re.compile(r"price|rate|pct|percent|ratio|avg|average|score|discount|margin|age|%", re.I)
+
+
+def looks_additive(s: pd.Series, name: str) -> bool:
+    """True if summing the column is meaningful (amounts, counts), False for prices, rates, scores and similar.
+    Heuristic: non-negative, the name does not look like a rate/price/score, and values are not tightly clustered
+    (coefficient of variation under 0.3 is typical for a unit price)."""
+    s = s.dropna()
+    if s.empty or (s < 0).any() or s.sum() <= 0 or NON_ADDITIVE_NAME.search(str(name)):
+        return False
+    if s.max() <= 1:
+        return False
+    return bool(s.std() / s.mean() >= 0.3)
 
 
 def detect_concentration(d, kinds) -> List[Dict[str, Any]]:
-    """A few categories carry most of a numeric total (only for non-negative measures that behave like amounts)."""
+    """A few categories carry most of an additive measure (amounts, counts), well above their share of rows."""
     out = []
-    nums = [c for c in d.columns if kinds[c] == "numeric" and d[c].nunique() > 5 and (d[c].dropna() >= 0).all() and d[c].sum() > 0]
+    nums = [c for c in d.columns if kinds[c] == "numeric" and d[c].nunique() > 5 and looks_additive(d[c], c)]
     cats = [c for c in d.columns if kinds[c] == "categorical" and 4 <= d[c].nunique() <= MAX_CATEGORIES]
-    for m in nums:
-        for c in cats:
-            tot = d.groupby(d[c].astype(str))[m].sum().sort_values(ascending=False)
+    for c in cats:
+        key = d[c].astype(str)
+        row_share = key.value_counts(normalize=True)
+        for m in nums:
+            tot = d.groupby(key)[m].sum().sort_values(ascending=False)
             share = tot / tot.sum()
             top_k = max(1, int(np.ceil(len(tot) * 0.2)))
+            top = share.index[:top_k]
             top_share = float(share.iloc[:top_k].sum())
-            rows_share = float(d[c].astype(str).map(d[c].astype(str).value_counts(normalize=True)).groupby(d[c].astype(str)).first()
-                               .reindex(share.index[:top_k]).sum())
             # only interesting when the top groups carry clearly more than their share of rows
-            if top_share >= 0.6 and share.iloc[0] >= 0.3 and top_share - rows_share >= 0.15:
-                names = ", ".join(f"'{k}'" for k in share.index[:top_k])
+            if top_share >= 0.6 and share.iloc[0] >= 0.3 and top_share - float(row_share.reindex(top).sum()) >= 0.15:
+                names = ", ".join(f"'{k}'" for k in top)
                 out.append(_insight("concentration", 0.3 + top_share / 2, f"{m} is concentrated in few {c} groups",
                                     f"{top_k} of {len(tot)} {c} groups ({names}) account for {top_share:.0%} of total {m}. Losing one would hit the total hard.",
-                                    [m, c], f"Check dependence on {names}.", top_share=top_share, top=list(map(str, share.index[:top_k]))))
+                                    [m, c], f"Check dependence on {names}.", top_share=top_share, top=list(map(str, top))))
     return out
 
 
+MIN_PERIODS = {"M": 6, "W": 8}
+
+
+def _trend_setup(parsed: pd.Series):
+    """Pick the bucket size from the date span: months from 6 months of data, weeks from 8 weeks, otherwise None."""
+    span = parsed.max() - parsed.min()
+    if pd.isna(span):
+        return None
+    if span >= pd.Timedelta(days=180):
+        return "M"
+    if span >= pd.Timedelta(days=56):
+        return "W"
+    return None
+
+
+def _label(ts, freq: str) -> str:
+    return f"{ts:%b %Y}" if freq == "M" else f"the week of {ts:%d %b %Y}"
+
+
 def detect_trends(d, kinds) -> List[Dict[str, Any]]:
-    """Latest period vs the one before, and unusual periods, for every numeric measure along the first date column."""
+    """Sudden moves and steady trends of each numeric measure along ONE date column (the one covering the longest span).
+    Monthly buckets for 6+ months of data, weekly for 8+ weeks; the typical value per period is the median."""
     out = []
     dates = _datetime_columns(d, kinds)
-    nums = [c for c in d.columns if kinds[c] == "numeric" and d[c].nunique() > 5]
-    for dc, parsed in list(dates.items())[:1]:
-        span = parsed.max() - parsed.min()
-        if pd.isna(span) or span < pd.Timedelta(days=60):
+    if not dates:
+        return out
+    dc = max(dates, key=lambda c: (dates[c].max() - dates[c].min()) if dates[c].notna().any() else pd.Timedelta(0))
+    parsed = dates[dc]
+    freq = _trend_setup(parsed)
+    if not freq:
+        return out
+    unit = "month" if freq == "M" else "week"
+    need = MIN_PERIODS[freq]
+    for m in [c for c in d.columns if kinds[c] == "numeric" and d[c].nunique() > 5]:
+        ok = pd.DataFrame({"t": parsed, "v": d[m]}).dropna()
+        grouped = ok.set_index("t")["v"].resample(freq)
+        series = grouped.median().dropna()
+        counts = grouped.count().reindex(series.index)
+        if len(series) > 1 and counts.iloc[-1] < 0.5 * counts.iloc[:-1].median():
+            series = series.iloc[:-1]  # last period is partial
+        if len(series) < need:
             continue
-        for m in nums:
-            ok = pd.DataFrame({"t": parsed, "v": d[m]}).dropna()
-            series = ok.set_index("t")["v"].resample("M").median().dropna()
-            if len(series) < 6:
-                continue
-            # the last period may be partial: compare the last two complete-looking periods only if counts look similar
-            counts = ok.set_index("t")["v"].resample("M").count().reindex(series.index)
-            if counts.iloc[-1] < 0.5 * counts.iloc[:-1].median():
-                series = series.iloc[:-1]
-                if len(series) < 6:
-                    continue
-            last, prev = series.iloc[-1], series.iloc[-2]
-            base = series.iloc[:-1]
-            sd = base.std()
-            if prev and sd > 0:
-                change = (last - prev) / abs(prev)
-                z = (last - base.mean()) / sd
-                if abs(z) >= 2 and abs(change) >= 0.15:
-                    verb = "rose" if change > 0 else "fell"
-                    out.append(_insight("trend", 0.45 + min(abs(z), 5) / 10, f"{m} {verb} sharply in {series.index[-1]:%b %Y}",
-                                        f"Monthly typical value (median) of {m} {verb} {abs(change):.0%} versus the month before ({_fmt(prev)} to {_fmt(last)}), "
-                                        f"{abs(z):.1f} standard deviations from its usual level.", [m, dc],
-                                        f"Find out what changed in {series.index[-1]:%b %Y}.", change=float(change), z=float(z),
-                                        last=float(last), previous=float(prev)))
-            x = np.arange(len(series))
-            res = stats.spearmanr(x, series.values)
-            if abs(res.statistic) >= 0.8 and res.pvalue < 0.01 and len(series) >= 8:
-                total_change = (series.iloc[-1] - series.iloc[0]) / abs(series.iloc[0]) if series.iloc[0] else np.nan
-                if np.isfinite(total_change) and abs(total_change) >= 0.2:
-                    verb = "grown" if total_change > 0 else "declined"
-                    out.append(_insight("trend", 0.4 + abs(res.statistic) * 0.3, f"{m} has steadily {verb}",
-                                        f"Monthly typical value (median) of {m} has {verb} {abs(total_change):.0%} from {series.index[0]:%b %Y} to {series.index[-1]:%b %Y} "
-                                        f"in a consistent direction.", [m, dc], f"Confirm whether this is expected.",
-                                        total_change=float(total_change), rho=float(res.statistic)))
+        last, prev = series.iloc[-1], series.iloc[-2]
+        base = series.iloc[:-1]
+        sd = base.std()
+        if prev and sd > 0:
+            change = (last - prev) / abs(prev)
+            z = (last - base.mean()) / sd
+            if abs(z) >= 2 and abs(change) >= 0.15:
+                verb = "rose" if change > 0 else "fell"
+                when = _label(series.index[-1], freq)
+                out.append(_insight("trend", 0.45 + min(abs(z), 5) / 10, f"{m} {verb} sharply in {when}",
+                                    f"The typical value (median) of {m} {verb} {abs(change):.0%} versus the {unit} before ({_fmt(prev)} to {_fmt(last)}), "
+                                    f"{abs(z):.1f} standard deviations from its usual level.", [m, dc],
+                                    f"Find out what changed in {when}.", change=float(change), z=float(z),
+                                    last=float(last), previous=float(prev), period=unit))
+        if len(series) >= 8:
+            res = stats.spearmanr(np.arange(len(series)), series.values)
+            first = series.iloc[0]
+            total_change = (series.iloc[-1] - first) / abs(first) if first else np.nan
+            if abs(res.statistic) >= 0.8 and res.pvalue < 0.01 and np.isfinite(total_change) and abs(total_change) >= 0.2:
+                verb = "grown" if total_change > 0 else "declined"
+                out.append(_insight("trend", 0.4 + abs(res.statistic) * 0.3, f"{m} has steadily {verb}",
+                                    f"The typical value (median) of {m} has {verb} {abs(total_change):.0%} from {_label(series.index[0], freq)} to "
+                                    f"{_label(series.index[-1], freq)} in a consistent direction.", [m, dc], "Confirm whether this is expected.",
+                                    total_change=float(total_change), rho=float(res.statistic), period=unit))
     return out
 
 
@@ -366,9 +458,65 @@ def test_works_on_default_dataset_without_churn_assumptions():
     res = run_insights(df)
     assert res["insights"]
     assert not res["detector_errors"]
+
+
+def test_segment_gap_evidence_uses_median_names():
+    gap = by_kind(run_insights(sales(), top_n=30), "segment_gap")[0]["evidence"]
+    assert "median_high" in gap and "median_low" in gap and "mean_high" not in gap
+
+
+def test_shared_number_format():
+    from app.analysis.common import fmt
+    from app.analysis import eda
+    assert fmt(1234.5) == "1,234" or fmt(1234.5) == "1,235"
+    assert eda._fmt is fmt
+
+
+def test_same_story_segment_gaps_are_merged():
+    rng = np.random.default_rng(3)
+    n = 600
+    has = rng.choice(["Yes", "No"], n)
+    df = pd.DataFrame({"service": has, "addon_a": np.where(has == "Yes", "on", "none"),
+                       "addon_b": np.where(has == "Yes", "on", "none"),
+                       "charge": np.where(has == "Yes", 90, 20) + rng.normal(0, 3, n)})
+    gaps = by_kind(run_insights(df, top_n=20), "segment_gap")
+    assert len(gaps) == 1 and gaps[0]["evidence"]["also_explained_by"]
+
+
+def test_concentration_skips_non_additive_columns():
+    from app.analysis.insights import looks_additive
+    rng = np.random.default_rng(4)
+    assert not looks_additive(pd.Series(rng.normal(100, 5, 300)), "value")   # clustered, like a unit price
+    assert not looks_additive(pd.Series(rng.exponential(50, 300)), "discount_pct")
+    assert not looks_additive(pd.Series(rng.exponential(50, 300) * -1), "amount")
+    assert looks_additive(pd.Series(rng.exponential(50, 300)), "amount")
+    res = run_insights(sales(), top_n=30)
+    assert not any("unit_price" in i["columns"] for i in by_kind(res, "concentration"))
+
+
+def test_weekly_trend_for_short_history_and_none_below_8_weeks():
+    rng = np.random.default_rng(5)
+    def frame(days):
+        dates = pd.date_range("2025-01-01", periods=days, freq="D")
+        return pd.DataFrame({"day": dates.strftime("%Y-%m-%d"), "sales": np.arange(days) * 2.0 + rng.normal(0, 1, days) + 50})
+    res = run_insights(frame(100), top_n=20)
+    t = by_kind(res, "trend")
+    assert t and t[0]["evidence"]["period"] == "week"
+    assert not by_kind(run_insights(frame(40), top_n=20), "trend")
 ```
 
-### src/streamlit.py change (complete diff, `git diff -- src/streamlit.py`)
+### src/app/analysis/common.py (new in fix commit 1)
+
+```python
+"""Small helpers shared by the EDA and Insights engines."""
+
+
+def fmt(n) -> str:
+    """Compact number format for plain-language sentences."""
+    return f"{n:,.0f}" if abs(n) >= 100 else f"{n:,.2f}".rstrip("0").rstrip(".")
+```
+
+### src/streamlit.py change (complete diff, as in b9ce35c, `git diff -- src/streamlit.py`)
 
 ```diff
 diff --git a/src/streamlit.py b/src/streamlit.py
@@ -447,26 +595,32 @@ index 5eec56d..bbdb23d 100644
 - Page wiring uses the existing sidebar `df` and `st.cache_data` pattern from Milestone 4.
 - Libraries already in requirements: pandas, numpy, scipy. No new dependency. No LLM, no network, no `.env`.
 
-## 5. The 7 extra tests (real run just now: `pytest tests/test_insights.py -v`)
+## 5. Insights tests (real run: `pytest tests/test_insights.py -v`; 7 original plus 5 added in the fix commits)
 
 ```
+
 ============================= test session starts ==============================
 platform linux -- Python 3.10.12, pytest-9.2.0, pluggy-1.7.0 -- /tmp/v/bin/python
 cachedir: .pytest_cache
 rootdir: /tmp/m0
 configfile: pytest.ini
 plugins: anyio-4.16.0, langsmith-0.14.17
-collecting ... collected 7 items
+collecting ... collected 12 items
 
-tests/test_insights.py::test_planted_patterns_are_found PASSED           [ 14%]
-tests/test_insights.py::test_ranked_scores_descending_and_capped_per_kind PASSED [ 28%]
-tests/test_insights.py::test_random_noise_gives_no_strong_insights PASSED [ 42%]
-tests/test_insights.py::test_every_insight_has_evidence_and_action PASSED [ 57%]
-tests/test_insights.py::test_rewrite_hook_is_optional_and_safe PASSED    [ 71%]
-tests/test_insights.py::test_edge_cases_do_not_crash PASSED              [ 85%]
-tests/test_insights.py::test_works_on_default_dataset_without_churn_assumptions PASSED [100%]
+tests/test_insights.py::test_planted_patterns_are_found PASSED           [  8%]
+tests/test_insights.py::test_ranked_scores_descending_and_capped_per_kind PASSED [ 16%]
+tests/test_insights.py::test_random_noise_gives_no_strong_insights PASSED [ 25%]
+tests/test_insights.py::test_every_insight_has_evidence_and_action PASSED [ 33%]
+tests/test_insights.py::test_rewrite_hook_is_optional_and_safe PASSED    [ 41%]
+tests/test_insights.py::test_edge_cases_do_not_crash PASSED              [ 50%]
+tests/test_insights.py::test_works_on_default_dataset_without_churn_assumptions PASSED [ 58%]
+tests/test_insights.py::test_segment_gap_evidence_uses_median_names PASSED [ 66%]
+tests/test_insights.py::test_shared_number_format PASSED                 [ 75%]
+tests/test_insights.py::test_same_story_segment_gaps_are_merged PASSED   [ 83%]
+tests/test_insights.py::test_concentration_skips_non_additive_columns PASSED [ 91%]
+tests/test_insights.py::test_weekly_trend_for_short_history_and_none_below_8_weeks PASSED [100%]
 
-============================== 7 passed in 1.22s ===============================
+============================== 12 passed in 1.54s ==============================
 ```
 
 The full suite earlier in this session (before these last edits to the text of two insights): 80 passed (73 committed plus these 7). I did not re-run the whole suite for this report, only these 7.

@@ -77,3 +77,48 @@ def test_works_on_default_dataset_without_churn_assumptions():
     res = run_insights(df)
     assert res["insights"]
     assert not res["detector_errors"]
+
+
+def test_segment_gap_evidence_uses_median_names():
+    gap = by_kind(run_insights(sales(), top_n=30), "segment_gap")[0]["evidence"]
+    assert "median_high" in gap and "median_low" in gap and "mean_high" not in gap
+
+
+def test_shared_number_format():
+    from app.analysis.common import fmt
+    from app.analysis import eda
+    assert fmt(1234.5) == "1,234" or fmt(1234.5) == "1,235"
+    assert eda._fmt is fmt
+
+
+def test_same_story_segment_gaps_are_merged():
+    rng = np.random.default_rng(3)
+    n = 600
+    has = rng.choice(["Yes", "No"], n)
+    df = pd.DataFrame({"service": has, "addon_a": np.where(has == "Yes", "on", "none"),
+                       "addon_b": np.where(has == "Yes", "on", "none"),
+                       "charge": np.where(has == "Yes", 90, 20) + rng.normal(0, 3, n)})
+    gaps = by_kind(run_insights(df, top_n=20), "segment_gap")
+    assert len(gaps) == 1 and gaps[0]["evidence"]["also_explained_by"]
+
+
+def test_concentration_skips_non_additive_columns():
+    from app.analysis.insights import looks_additive
+    rng = np.random.default_rng(4)
+    assert not looks_additive(pd.Series(rng.normal(100, 5, 300)), "value")   # clustered, like a unit price
+    assert not looks_additive(pd.Series(rng.exponential(50, 300)), "discount_pct")
+    assert not looks_additive(pd.Series(rng.exponential(50, 300) * -1), "amount")
+    assert looks_additive(pd.Series(rng.exponential(50, 300)), "amount")
+    res = run_insights(sales(), top_n=30)
+    assert not any("unit_price" in i["columns"] for i in by_kind(res, "concentration"))
+
+
+def test_weekly_trend_for_short_history_and_none_below_8_weeks():
+    rng = np.random.default_rng(5)
+    def frame(days):
+        dates = pd.date_range("2025-01-01", periods=days, freq="D")
+        return pd.DataFrame({"day": dates.strftime("%Y-%m-%d"), "sales": np.arange(days) * 2.0 + rng.normal(0, 1, days) + 50})
+    res = run_insights(frame(100), top_n=20)
+    t = by_kind(res, "trend")
+    assert t and t[0]["evidence"]["period"] == "week"
+    assert not by_kind(run_insights(frame(40), top_n=20), "trend")

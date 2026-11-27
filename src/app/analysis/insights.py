@@ -1,8 +1,14 @@
 """Proactive insights: deterministic detectors, scored and ranked. No LLM, no code execution.
 
 Every insight carries its evidence (the numbers behind the sentence) so it can be checked.
+
+Thresholds differ from the EDA report on purpose: EDA describes the data (outliers at 1.5 x IQR once they reach 5% of rows,
+correlations from |r| 0.5), while Insights only raises what deserves attention (extreme values at 3 x IQR,
+correlations from |r| 0.7). They are named constants below.
+
 A later milestone may rewrite the text of the top insights with an LLM; the ranking never depends on one.
 """
+import re
 import warnings
 from typing import Any, Dict, List, Optional
 
@@ -10,8 +16,11 @@ import numpy as np
 import pandas as pd
 from scipy import stats
 
-from app.analysis.eda import MAX_CATEGORIES, _fmt, prepare
+from app.analysis.common import fmt as _fmt
+from app.analysis.eda import MAX_CATEGORIES, cramers_v, prepare
 
+OUTLIER_IQR_FACTOR = 3.0   # EDA uses 1.5
+CORRELATION_MIN_ABS = 0.7  # EDA uses 0.5
 SEVERITY = [(0.75, "high"), (0.5, "medium"), (0.0, "low")]
 # Max insights per kind in the ranked list, so one noisy detector cannot fill the page.
 KIND_CAP = 3
@@ -78,8 +87,8 @@ def detect_outliers(d, kinds) -> List[Dict[str, Any]]:
         iqr = q3 - q1
         if iqr <= 0:
             continue
-        hi = s[s > q3 + 3 * iqr]
-        lo = s[s < q1 - 3 * iqr]
+        hi = s[s > q3 + OUTLIER_IQR_FACTOR * iqr]
+        lo = s[s < q1 - OUTLIER_IQR_FACTOR * iqr]
         n = len(hi) + len(lo)
         if n:
             pct = 100 * n / len(s)
@@ -91,7 +100,7 @@ def detect_outliers(d, kinds) -> List[Dict[str, Any]]:
     return out
 
 
-def detect_correlations(d, kinds, min_abs=0.7) -> List[Dict[str, Any]]:
+def detect_correlations(d, kinds, min_abs=CORRELATION_MIN_ABS) -> List[Dict[str, Any]]:
     cols = [c for c in d.columns if kinds[c] == "numeric" and d[c].nunique() > 2]
     if len(cols) < 2:
         return []
@@ -106,6 +115,30 @@ def detect_correlations(d, kinds, min_abs=0.7) -> List[Dict[str, Any]]:
                                     f"{a} and {b} {direction} (rank correlation {r:+.2f}). Correlation alone does not show that one causes the other.",
                                     [a, b], "Use one of them as a lever to test, or drop one from models and reports.", spearman=float(r)))
     return out
+
+
+DUPLICATE_STORY_V = 0.6  # Cramer's V above which two category columns are treated as the same grouping
+
+
+def _drop_same_story(d, found: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """For one measure, keep the strongest category column and drop weaker ones that are almost the same grouping
+    (e.g. 'InternetService' vs 'OnlineSecurity', which mostly just encode 'has internet')."""
+    kept: List[Dict[str, Any]] = []
+    for ins in sorted(found, key=lambda i: -i["score"]):
+        m, c = ins["columns"]
+        dup = False
+        for k in kept:
+            if k["columns"][0] != m:
+                continue
+            other = k["columns"][1]
+            ct = pd.crosstab(d[c].astype(str), d[other].astype(str))
+            if min(ct.shape) > 1 and cramers_v(ct) >= DUPLICATE_STORY_V:
+                dup = True
+                k.setdefault("evidence", {}).setdefault("also_explained_by", []).append(c)
+                break
+        if not dup:
+            kept.append(ins)
+    return kept
 
 
 def detect_segment_gaps(d, kinds) -> List[Dict[str, Any]]:
@@ -138,75 +171,114 @@ def detect_segment_gaps(d, kinds) -> List[Dict[str, Any]]:
                                 f"Typical (median) {m} is {_fmt(means[hi])} for {c} = '{hi}' ({int(sizes[hi]):,} rows) versus {_fmt(means[lo])} for '{lo}' "
                                 f"({int(sizes[lo]):,} rows), {rel} higher.", [m, c],
                                 f"Look into why '{hi}' and '{lo}' behave differently in {m}.",
-                                high=str(hi), low=str(lo), mean_high=float(means[hi]), mean_low=float(means[lo]), effect=float(eps2), p=float(p)))
-    return out
+                                high=str(hi), low=str(lo), median_high=float(means[hi]), median_low=float(means[lo]), effect=float(eps2), p=float(p)))
+    return _drop_same_story(d, out)
+
+
+NON_ADDITIVE_NAME = re.compile(r"price|rate|pct|percent|ratio|avg|average|score|discount|margin|age|%", re.I)
+
+
+def looks_additive(s: pd.Series, name: str) -> bool:
+    """True if summing the column is meaningful (amounts, counts), False for prices, rates, scores and similar.
+    Heuristic: non-negative, the name does not look like a rate/price/score, and values are not tightly clustered
+    (coefficient of variation under 0.3 is typical for a unit price)."""
+    s = s.dropna()
+    if s.empty or (s < 0).any() or s.sum() <= 0 or NON_ADDITIVE_NAME.search(str(name)):
+        return False
+    if s.max() <= 1:
+        return False
+    return bool(s.std() / s.mean() >= 0.3)
 
 
 def detect_concentration(d, kinds) -> List[Dict[str, Any]]:
-    """A few categories carry most of a numeric total (only for non-negative measures that behave like amounts)."""
+    """A few categories carry most of an additive measure (amounts, counts), well above their share of rows."""
     out = []
-    nums = [c for c in d.columns if kinds[c] == "numeric" and d[c].nunique() > 5 and (d[c].dropna() >= 0).all() and d[c].sum() > 0]
+    nums = [c for c in d.columns if kinds[c] == "numeric" and d[c].nunique() > 5 and looks_additive(d[c], c)]
     cats = [c for c in d.columns if kinds[c] == "categorical" and 4 <= d[c].nunique() <= MAX_CATEGORIES]
-    for m in nums:
-        for c in cats:
-            tot = d.groupby(d[c].astype(str))[m].sum().sort_values(ascending=False)
+    for c in cats:
+        key = d[c].astype(str)
+        row_share = key.value_counts(normalize=True)
+        for m in nums:
+            tot = d.groupby(key)[m].sum().sort_values(ascending=False)
             share = tot / tot.sum()
             top_k = max(1, int(np.ceil(len(tot) * 0.2)))
+            top = share.index[:top_k]
             top_share = float(share.iloc[:top_k].sum())
-            rows_share = float(d[c].astype(str).map(d[c].astype(str).value_counts(normalize=True)).groupby(d[c].astype(str)).first()
-                               .reindex(share.index[:top_k]).sum())
             # only interesting when the top groups carry clearly more than their share of rows
-            if top_share >= 0.6 and share.iloc[0] >= 0.3 and top_share - rows_share >= 0.15:
-                names = ", ".join(f"'{k}'" for k in share.index[:top_k])
+            if top_share >= 0.6 and share.iloc[0] >= 0.3 and top_share - float(row_share.reindex(top).sum()) >= 0.15:
+                names = ", ".join(f"'{k}'" for k in top)
                 out.append(_insight("concentration", 0.3 + top_share / 2, f"{m} is concentrated in few {c} groups",
                                     f"{top_k} of {len(tot)} {c} groups ({names}) account for {top_share:.0%} of total {m}. Losing one would hit the total hard.",
-                                    [m, c], f"Check dependence on {names}.", top_share=top_share, top=list(map(str, share.index[:top_k]))))
+                                    [m, c], f"Check dependence on {names}.", top_share=top_share, top=list(map(str, top))))
     return out
 
 
+MIN_PERIODS = {"M": 6, "W": 8}
+
+
+def _trend_setup(parsed: pd.Series):
+    """Pick the bucket size from the date span: months from 6 months of data, weeks from 8 weeks, otherwise None."""
+    span = parsed.max() - parsed.min()
+    if pd.isna(span):
+        return None
+    if span >= pd.Timedelta(days=180):
+        return "M"
+    if span >= pd.Timedelta(days=56):
+        return "W"
+    return None
+
+
+def _label(ts, freq: str) -> str:
+    return f"{ts:%b %Y}" if freq == "M" else f"the week of {ts:%d %b %Y}"
+
+
 def detect_trends(d, kinds) -> List[Dict[str, Any]]:
-    """Latest period vs the one before, and unusual periods, for every numeric measure along the first date column."""
+    """Sudden moves and steady trends of each numeric measure along ONE date column (the one covering the longest span).
+    Monthly buckets for 6+ months of data, weekly for 8+ weeks; the typical value per period is the median."""
     out = []
     dates = _datetime_columns(d, kinds)
-    nums = [c for c in d.columns if kinds[c] == "numeric" and d[c].nunique() > 5]
-    for dc, parsed in list(dates.items())[:1]:
-        span = parsed.max() - parsed.min()
-        if pd.isna(span) or span < pd.Timedelta(days=60):
+    if not dates:
+        return out
+    dc = max(dates, key=lambda c: (dates[c].max() - dates[c].min()) if dates[c].notna().any() else pd.Timedelta(0))
+    parsed = dates[dc]
+    freq = _trend_setup(parsed)
+    if not freq:
+        return out
+    unit = "month" if freq == "M" else "week"
+    need = MIN_PERIODS[freq]
+    for m in [c for c in d.columns if kinds[c] == "numeric" and d[c].nunique() > 5]:
+        ok = pd.DataFrame({"t": parsed, "v": d[m]}).dropna()
+        grouped = ok.set_index("t")["v"].resample(freq)
+        series = grouped.median().dropna()
+        counts = grouped.count().reindex(series.index)
+        if len(series) > 1 and counts.iloc[-1] < 0.5 * counts.iloc[:-1].median():
+            series = series.iloc[:-1]  # last period is partial
+        if len(series) < need:
             continue
-        for m in nums:
-            ok = pd.DataFrame({"t": parsed, "v": d[m]}).dropna()
-            series = ok.set_index("t")["v"].resample("M").median().dropna()
-            if len(series) < 6:
-                continue
-            # the last period may be partial: compare the last two complete-looking periods only if counts look similar
-            counts = ok.set_index("t")["v"].resample("M").count().reindex(series.index)
-            if counts.iloc[-1] < 0.5 * counts.iloc[:-1].median():
-                series = series.iloc[:-1]
-                if len(series) < 6:
-                    continue
-            last, prev = series.iloc[-1], series.iloc[-2]
-            base = series.iloc[:-1]
-            sd = base.std()
-            if prev and sd > 0:
-                change = (last - prev) / abs(prev)
-                z = (last - base.mean()) / sd
-                if abs(z) >= 2 and abs(change) >= 0.15:
-                    verb = "rose" if change > 0 else "fell"
-                    out.append(_insight("trend", 0.45 + min(abs(z), 5) / 10, f"{m} {verb} sharply in {series.index[-1]:%b %Y}",
-                                        f"Monthly typical value (median) of {m} {verb} {abs(change):.0%} versus the month before ({_fmt(prev)} to {_fmt(last)}), "
-                                        f"{abs(z):.1f} standard deviations from its usual level.", [m, dc],
-                                        f"Find out what changed in {series.index[-1]:%b %Y}.", change=float(change), z=float(z),
-                                        last=float(last), previous=float(prev)))
-            x = np.arange(len(series))
-            res = stats.spearmanr(x, series.values)
-            if abs(res.statistic) >= 0.8 and res.pvalue < 0.01 and len(series) >= 8:
-                total_change = (series.iloc[-1] - series.iloc[0]) / abs(series.iloc[0]) if series.iloc[0] else np.nan
-                if np.isfinite(total_change) and abs(total_change) >= 0.2:
-                    verb = "grown" if total_change > 0 else "declined"
-                    out.append(_insight("trend", 0.4 + abs(res.statistic) * 0.3, f"{m} has steadily {verb}",
-                                        f"Monthly typical value (median) of {m} has {verb} {abs(total_change):.0%} from {series.index[0]:%b %Y} to {series.index[-1]:%b %Y} "
-                                        f"in a consistent direction.", [m, dc], f"Confirm whether this is expected.",
-                                        total_change=float(total_change), rho=float(res.statistic)))
+        last, prev = series.iloc[-1], series.iloc[-2]
+        base = series.iloc[:-1]
+        sd = base.std()
+        if prev and sd > 0:
+            change = (last - prev) / abs(prev)
+            z = (last - base.mean()) / sd
+            if abs(z) >= 2 and abs(change) >= 0.15:
+                verb = "rose" if change > 0 else "fell"
+                when = _label(series.index[-1], freq)
+                out.append(_insight("trend", 0.45 + min(abs(z), 5) / 10, f"{m} {verb} sharply in {when}",
+                                    f"The typical value (median) of {m} {verb} {abs(change):.0%} versus the {unit} before ({_fmt(prev)} to {_fmt(last)}), "
+                                    f"{abs(z):.1f} standard deviations from its usual level.", [m, dc],
+                                    f"Find out what changed in {when}.", change=float(change), z=float(z),
+                                    last=float(last), previous=float(prev), period=unit))
+        if len(series) >= 8:
+            res = stats.spearmanr(np.arange(len(series)), series.values)
+            first = series.iloc[0]
+            total_change = (series.iloc[-1] - first) / abs(first) if first else np.nan
+            if abs(res.statistic) >= 0.8 and res.pvalue < 0.01 and np.isfinite(total_change) and abs(total_change) >= 0.2:
+                verb = "grown" if total_change > 0 else "declined"
+                out.append(_insight("trend", 0.4 + abs(res.statistic) * 0.3, f"{m} has steadily {verb}",
+                                    f"The typical value (median) of {m} has {verb} {abs(total_change):.0%} from {_label(series.index[0], freq)} to "
+                                    f"{_label(series.index[-1], freq)} in a consistent direction.", [m, dc], "Confirm whether this is expected.",
+                                    total_change=float(total_change), rho=float(res.statistic), period=unit))
     return out
 
 
