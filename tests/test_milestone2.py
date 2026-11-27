@@ -9,6 +9,8 @@ import pandas as pd
 import pytest
 
 from helper import fun
+from app.data.loaders import load_upload
+from app.security.upload_limits import UploadError
 
 
 class Upload(io.BytesIO):
@@ -61,13 +63,13 @@ def test_load_sqlite(tmp_path):
 def test_load_empty_sqlite_raises(tmp_path):
     p = tmp_path / "e.db"
     sqlite3.connect(p).close()
-    with pytest.raises(ValueError):
-        fun.load_data(Upload(p.read_bytes(), "e.db"))
+    with pytest.raises(UploadError):
+        load_upload(Upload(p.read_bytes(), "e.db"))
 
 
 def test_unsupported_extension():
-    with pytest.raises(ValueError):
-        fun.load_data(Upload(b"x", "a.exe"))
+    with pytest.raises(UploadError):
+        load_upload(Upload(b"x", "a.exe"))
 
 
 def test_feature_insight_computes_numeric_correlation():
