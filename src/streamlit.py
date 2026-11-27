@@ -121,7 +121,13 @@ div[data-testid="stVerticalBlock"]:has(> div[data-testid="element-container"] .a
 div[data-testid="stVerticalBlock"]:has(> div[data-testid="element-container"] .ar-marker) button p,
 .ar-brief { font-family: 'Cairo', 'Source Sans Pro', sans-serif; }
 .ar-brief { direction: rtl; text-align: right; }
+div[data-testid="stVerticalBlock"]:has(> div[data-testid="element-container"] .ar-marker) button { width: 100%; min-height: 4.5rem; direction: rtl; }
 </style>"""
+
+
+def _sq_emoji(q):  # generic emoji by question type, used for the button label only
+    return "🧮" if "إجمالي" in q else "📊" if "متوسط" in q else "📈" if "تغير" in q else "💡"
+
 
 
 if choice== summary_stat:
@@ -386,10 +392,13 @@ if choice == chat_page:
             with st.container():
                 st.markdown('<span class="ar-marker"></span><div class="ar-brief">💡 جرّب تسأل:</div>', unsafe_allow_html=True)
                 st.caption("اضغط على سؤال ليبدأ المحادثة")
-                for _i in range(0, len(_sq), 3):  # side by side, 3 per row
-                    for _col, _q in zip(st.columns(3), _sq[_i:_i + 3]):
-                        if _col.button(_q, key=f"sq_{hash(_q)}", use_container_width=True):
-                            st.session_state["chat_pending"] = _q  # consumed by the existing chat_pending logic below
+                for _i in range(0, len(_sq), 3):  # 3 per row; a short last row is centered with empty spacer columns
+                    _row = _sq[_i:_i + 3]
+                    _w = {1: [1, 1, 1], 2: [1, 2, 2, 1], 3: [1, 1, 1]}[len(_row)]
+                    _cols = st.columns(_w)
+                    for _col, _q in zip(_cols[1:1 + len(_row)] if len(_row) < 3 else _cols, _row):
+                        if _col.button(f"{_sq_emoji(_q)} {_q}", key=f"sq_{hash(_q)}", use_container_width=True):
+                            st.session_state["chat_pending"] = _q  # clean question text, no emoji; consumed by the chat_pending logic below
                             st.rerun()
             if not _client.available:
                 st.caption("ℹ️ الأسئلة بالعربي تحتاج مفتاح Gemini.")
