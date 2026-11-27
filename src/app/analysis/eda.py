@@ -120,6 +120,17 @@ def target_drivers(d: pd.DataFrame, kinds, target: str) -> Dict[str, Any]:
                     r, p = stats.spearmanr(ok[c], ok[target])
                     res["drivers"].append({"column": c, "kind": "numeric", "effect": abs(float(r)),
                                            "signed_effect": float(r), "p": float(p)})
+            elif kinds[c] in ("categorical", "boolean") and d[c].nunique() <= MAX_CATEGORIES:
+                ok = d[[c, target]].dropna()
+                groups = [g[target].values for _, g in ok.groupby(ok[c].astype(str)) if len(g) >= 3]
+                if len(groups) >= 2 and ok[target].nunique() > 1:
+                    h, p = stats.kruskal(*groups)
+                    eps2 = float(h / (len(ok) - 1)) if len(ok) > 1 else 0.0
+                    means = ok.groupby(ok[c].astype(str))[target].mean().sort_values(ascending=False)
+                    cnt = ok.groupby(ok[c].astype(str)).size()
+                    res["drivers"].append({"column": c, "kind": "categorical", "effect": eps2, "p": float(p),
+                                           "means": {str(k): float(v) for k, v in means.items()},
+                                           "counts": {str(k): int(cnt[k]) for k in means.index}})
     res["drivers"].sort(key=lambda r: -r["effect"])
     return res
 
@@ -135,6 +146,10 @@ def _driver_text(res: Dict[str, Any], dr: Dict[str, Any]) -> str:
                     f"but only {dr['rates'][low]:.0%} when {c} = '{low}' ({dr['counts'][low]:,} rows); overall it is {overall:.0%}.")
         hi = "higher" if dr["signed_effect"] > 0 else "lower"
         return (f"Rows with {t} = '{focus}' have {hi} {c} on average ({_fmt(dr['mean_focus'])} vs {_fmt(dr['mean_rest'])} for the others).")
+    if dr["kind"] == "categorical":
+        top, low = next(iter(dr["means"])), list(dr["means"])[-1]
+        return (f"Average {t} is {_fmt(dr['means'][top])} when {c} = '{top}' ({dr['counts'][top]:,} rows) versus "
+                f"{_fmt(dr['means'][low])} when {c} = '{low}' ({dr['counts'][low]:,} rows).")
     hi = "rises" if dr["signed_effect"] > 0 else "falls"
     return f"{t} {hi} as {c} increases (rank correlation {dr['signed_effect']:+.2f})."
 
@@ -171,7 +186,10 @@ def run_eda(df: pd.DataFrame, target: Optional[str] = None, max_findings: int = 
             if counts.iloc[0] >= 0.7:
                 findings.append(_finding("imbalance", 0.8, f"{target} is imbalanced: '{counts.index[0]}' is {counts.iloc[0]:.0%} of rows."))
         for dr in drivers["drivers"]:
-            thr = 0.1 if dr["kind"] == "categorical" else 0.3 if drivers["type"] == "categorical" else 0.3
+            if dr["kind"] == "categorical":
+                thr = 0.1 if drivers["type"] == "categorical" else 0.06  # Cramer's V / epsilon-squared
+            else:
+                thr = 0.3  # Cohen's d / |rank correlation|
             if dr["p"] < 0.01 and dr["effect"] >= thr:
                 findings.append(_finding("driver", min(1.0, dr["effect"] + 0.3), _driver_text(drivers, dr),
                                          column=dr["column"], effect=dr["effect"], p=dr["p"]))

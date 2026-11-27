@@ -38,3 +38,19 @@ def numeric_by_target(df, target, column):
 def histogram(df, column):
     d, _ = prepare(df)
     return px.histogram(d, x=column, title=f"Distribution of {column}")
+
+
+def numeric_target_distribution(df, target):
+    d, _ = prepare(df)
+    return px.histogram(d, x=target, title=f"Distribution of {target}")
+
+
+def scatter_vs_target(df, target, column):
+    d, _ = prepare(df)
+    return px.scatter(d, x=column, y=target, opacity=0.5, title=f"{target} vs {column}")
+
+
+def target_by_category(df, target, column):
+    d, _ = prepare(df)
+    return px.box(d, x=d[column].fillna("(missing)").astype(str), y=target, title=f"{target} by {column}",
+                  labels={"x": column})

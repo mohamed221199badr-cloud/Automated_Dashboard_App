@@ -76,3 +76,44 @@ def test_charts_build(telco):
     assert charts.focus_rate_by_category(telco, "Churn", "Contract")
     assert charts.numeric_by_target(telco, "Churn", "tenure")
     assert charts.histogram(telco, "TotalCharges")
+
+
+# ---- generality: nothing depends on the Telco/Churn column names
+def _renamed_sales(seed=3, n=500):
+    rng = np.random.default_rng(seed)
+    region = rng.choice(["N", "S", "E"], n)
+    ad = rng.gamma(4, 500, n)
+    rev = ad * 0.5 + np.where(region == "N", 400, 0) + rng.normal(0, 50, n)
+    return pd.DataFrame({"zzz_region": region, "zzz_ad": ad, "zzz_noise": rng.normal(size=n), "zzz_rev": rev})
+
+
+def test_numeric_target_uses_numeric_and_categorical_drivers():
+    r = run_eda(_renamed_sales(), "zzz_rev")
+    cols = {d["column"]: d for d in r["target"]["drivers"]}
+    assert cols["zzz_ad"]["p"] < 1e-6 and cols["zzz_region"]["kind"] == "categorical"
+    assert cols["zzz_region"]["p"] < 1e-6 and cols["zzz_noise"]["p"] > 0.01
+    texts = " ".join(f["text"] for f in r["findings"])
+    assert "zzz_ad" in texts and "zzz_region" in texts
+
+
+def test_charts_for_numeric_target():
+    df = _renamed_sales()
+    assert charts.numeric_target_distribution(df, "zzz_rev")
+    assert charts.scatter_vs_target(df, "zzz_rev", "zzz_ad")
+    assert charts.target_by_category(df, "zzz_rev", "zzz_region")
+
+
+def test_no_numeric_columns_and_tiny_frames_do_not_crash():
+    df = pd.DataFrame({"a": ["x", "y", "x", "y"] * 5, "b": ["p", "q", "q", "p"] * 5})
+    r = run_eda(df, "a")
+    assert r["numeric"] == [] and r["correlations"] == []
+    run_eda(pd.DataFrame({"a": [1, 2, 3], "b": [3, 2, 1]}), "a")
+
+
+def test_target_with_missing_values_and_boolean():
+    df = synthetic()
+    df.loc[:30, "churn"] = None
+    run_eda(df, "churn")
+    df2 = synthetic()
+    df2["flag"] = df2["x"] > 0
+    run_eda(df2, "flag")
