@@ -114,15 +114,14 @@ def _cached_questions(key, _df):
     return suggest_questions(_df, llm_client=_fn)
 
 
-_sq_key = (
-    str(df.shape) + "_" +
-    "_".join(map(str, df.columns.tolist())) + "_" +
-    "_".join(str(d) for d in df.dtypes.tolist())
-)
-try:
-    _sq = _cached_questions(_sq_key, df)
-except Exception:
-    _sq = []
+# Cairo (Google Fonts) for the Arabic blocks only. If the font cannot load, the browser falls back to the default font.
+_AR_CSS = """<style>
+@import url('https://fonts.googleapis.com/css2?family=Cairo:wght@400;600&display=swap');
+div[data-testid="stVerticalBlock"]:has(> div[data-testid="element-container"] .ar-marker),
+div[data-testid="stVerticalBlock"]:has(> div[data-testid="element-container"] .ar-marker) button p,
+.ar-brief { font-family: 'Cairo', 'Source Sans Pro', sans-serif; }
+.ar-brief { direction: rtl; text-align: right; }
+</style>"""
 
 
 if choice== summary_stat:
@@ -141,15 +140,6 @@ div[data-testid="stVerticalBlock"]:has(> div[data-testid="element-container"] .a
             st.markdown(f'<div class="ar-brief">{html.escape(_cached_briefing(df))}</div>', unsafe_allow_html=True)
         except Exception:
             st.caption("تعذر إنشاء الملخص السريع.")
-    if _sq:
-        with st.container():
-            st.markdown('<span class="ar-marker"></span><div class="ar-brief">💡 جرّب تسأل:</div>', unsafe_allow_html=True)
-            for _i in range(0, len(_sq), 3):  # side by side, 3 per row, wrapping to the next row
-                for _col, q in zip(st.columns(3), _sq[_i:_i + 3]):
-                    if _col.button(q, key=f"sq_{hash(q)}"):
-                        st.session_state["chat_pending"] = q  # the chat page pops this key (a string) and answers it
-                        st.session_state["prefill_question"] = q
-                        st.rerun()
     st.header("1-Sample Of Data")
    
     st.dataframe(df.sample())
@@ -381,6 +371,28 @@ if choice == chat_page:
     if st.session_state.get("chat_sig") != _sig:  # new dataset: start a fresh conversation
         st.session_state["chat_sig"], st.session_state["chat"] = _sig, []
     chat = st.session_state["chat"]
+    if not chat:  # empty chat: suggest questions built from the column names only
+        _sq_key = (
+            str(df.shape) + "_" +
+            "_".join(map(str, df.columns.tolist())) + "_" +
+            "_".join(str(d) for d in df.dtypes.tolist())
+        )
+        try:
+            _sq = _cached_questions(_sq_key, df)
+        except Exception:
+            _sq = []
+        if _sq:
+            st.markdown(_AR_CSS, unsafe_allow_html=True)
+            with st.container():
+                st.markdown('<span class="ar-marker"></span><div class="ar-brief">💡 جرّب تسأل:</div>', unsafe_allow_html=True)
+                st.caption("اضغط على سؤال ليبدأ المحادثة")
+                for _i in range(0, len(_sq), 3):  # side by side, 3 per row
+                    for _col, _q in zip(st.columns(3), _sq[_i:_i + 3]):
+                        if _col.button(_q, key=f"sq_{hash(_q)}", use_container_width=True):
+                            st.session_state["chat_pending"] = _q  # consumed by the existing chat_pending logic below
+                            st.rerun()
+            if not _client.available:
+                st.caption("ℹ️ الأسئلة بالعربي تحتاج مفتاح Gemini.")
     examples = []
     _num_cols = [c for c in df.columns if pd.api.types.is_numeric_dtype(df[c]) and df[c].nunique() > 5]
     _cat_cols = [c for c in df.columns if df[c].dtype == object and 2 <= df[c].nunique() <= 12]

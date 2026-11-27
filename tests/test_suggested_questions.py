@@ -68,3 +68,32 @@ def test_no_mutation_of_input_df():
 @pytest.mark.parametrize("bad", [5, "text", [1, 2], pd.DataFrame({"a": [None, None]})])
 def test_never_raises_on_weird_input(bad):
     assert isinstance(suggest_questions(bad), list)
+
+
+def test_no_domain_specific_terms():
+    """Guard against domain-specific hardcoding (churn, revenue, sales, etc.)."""
+    import inspect
+    from helper import suggested_questions as sq_module
+    src = inspect.getsource(sq_module).lower()
+    forbidden = [
+        "churn", "revenue", "sales", "profit", "customer", "product",
+        "employee", "attrition", "revenue", "subscription",
+    ]
+    for term in forbidden:
+        assert term not in src, f"Domain-specific term found: {term}"
+
+
+def test_works_on_any_schema():
+    """Same function must work on unrelated schemas."""
+    df1 = pd.DataFrame({
+        "temperature": [10, 20, 30],
+        "humidity": [50, 60, 70],
+        "city": ["A", "B", "A"],
+    })
+    df2 = pd.DataFrame({
+        "stock_price": [100, 101, 99],
+        "volume": [1000, 2000, 1500],
+        "ticker": ["AAPL", "GOOGL", "AAPL"],
+    })
+    assert isinstance(suggest_questions(df1), list)
+    assert isinstance(suggest_questions(df2), list)
