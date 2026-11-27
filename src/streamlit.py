@@ -12,6 +12,9 @@ from controllers import DataController ,ProjectController
 from app.data.profile import profile_dataframe
 from app.analysis.eda import run_eda
 from app.analysis import charts
+from app.data.sql import ReadOnlyDB, SQLConnectionError
+from app.security.sql_guard import SQLNotAllowed
+from helper.config import get_settings
 from PIL import Image
         
 # Ignore all warnings
@@ -30,7 +33,43 @@ with st.sidebar:
     st.info ("This project is used to Explore your data set  by easy and interactive dashboard   with preprocessing just upload your data or Explore the project by defult data set (Churn Dataset) :heart_eyes: by:[Mohamed Badr](https://www.linkedin.com/in/mohamed-badr-301378248/?utm_source=share&utm_campaign=share_via&utm_content=profile&utm_medium=android_app) :heart_eyes:")
     file = st.file_uploader("Upload Your Dataset To exlore it and make easy interactive dashboard ,By Defult Churn Data-Set is uploaded ")
 
-    df = load_data(file)
+    with st.expander("🗄️ Or connect to a SQL database (read-only)"):
+        st.caption("Only SELECT queries run, on a read-only connection. The URL is kept in memory for this session only. "
+                   "Supported: SQLite, PostgreSQL, MySQL (the last two need their Python driver installed).")
+        db_url = st.text_input("Database URL", type="password", placeholder="sqlite:///path/to/file.db")
+        if st.button("Connect") and db_url:
+            try:
+                _cfg = get_settings()
+                st.session_state["db"] = ReadOnlyDB(db_url, _cfg.SQL_MAX_ROWS, _cfg.SQL_TIMEOUT_SECONDS)
+                st.session_state.pop("sql_df", None)
+            except SQLConnectionError as e:
+                st.session_state.pop("db", None)
+                st.error(str(e))
+        _db = st.session_state.get("db")
+        if _db is not None:
+            st.success("Connected (read-only)")
+            _tables = _db.tables()
+            _table = st.selectbox("Table", _tables) if _tables else None
+            _custom = st.text_area("Or a custom SELECT query (optional)", placeholder="SELECT ... FROM ...")
+            c_load, c_off = st.columns(2)
+            if c_load.button("Load data"):
+                try:
+                    st.session_state["sql_df"] = _db.query(_custom) if _custom.strip() else _db.load_table(_table)
+                    st.session_state["sql_label"] = "custom query" if _custom.strip() else _table
+                except (SQLNotAllowed, SQLConnectionError) as e:
+                    st.error(str(e))
+            if c_off.button("Disconnect"):
+                _db.close()
+                for _k in ("db", "sql_df", "sql_label"):
+                    st.session_state.pop(_k, None)
+                st.rerun()
+        if "sql_df" in st.session_state and file is None:
+            st.info(f"Using SQL data: {st.session_state['sql_label']} ({len(st.session_state['sql_df']):,} rows)")
+
+    if file is None and "sql_df" in st.session_state:
+        df = st.session_state["sql_df"].copy()
+    else:
+        df = load_data(file)
     cat_f= cat(df)
     num_f=num(df)
     target=st.selectbox("Target Column:",df.columns[::-1])
@@ -181,13 +220,20 @@ if choice == eda_report:
         if not tgt or not tgt["drivers"]:
             st.info("No target analysis available for this column.")
         else:
-            st.plotly_chart(charts.target_distribution(df, target))
+            if tgt["type"] == "categorical":
+                st.plotly_chart(charts.target_distribution(df, target))
+            else:
+                st.plotly_chart(charts.numeric_target_distribution(df, target))
             strong = [d_ for d_ in tgt["drivers"] if d_["p"] < 0.01][:6]
             for d_ in strong:
                 if tgt["type"] == "categorical" and d_["kind"] == "categorical":
                     st.plotly_chart(charts.focus_rate_by_category(df, target, d_["column"]))
                 elif tgt["type"] == "categorical":
                     st.plotly_chart(charts.numeric_by_target(df, target, d_["column"]))
+                elif d_["kind"] == "categorical":
+                    st.plotly_chart(charts.target_by_category(df, target, d_["column"]))
+                else:
+                    st.plotly_chart(charts.scatter_vs_target(df, target, d_["column"]))
     with tab_c:
         if report["correlations"]:
             st.plotly_chart(charts.correlation_heatmap(df))
@@ -195,7 +241,10 @@ if choice == eda_report:
         else:
             st.info("No strong correlations (|r| >= 0.5) between numeric columns.")
     with tab_d:
-        st.dataframe(pd.DataFrame(report["numeric"]).set_index("column"))
-        col_pick = st.selectbox("Column to plot", [n["column"] for n in report["numeric"]])
-        if col_pick:
-            st.plotly_chart(charts.histogram(df, col_pick))
+        if report["numeric"]:
+            st.dataframe(pd.DataFrame(report["numeric"]).set_index("column"))
+            col_pick = st.selectbox("Column to plot", [n["column"] for n in report["numeric"]])
+            if col_pick:
+                st.plotly_chart(charts.histogram(df, col_pick))
+        else:
+            st.info("This dataset has no numeric columns to summarise.")

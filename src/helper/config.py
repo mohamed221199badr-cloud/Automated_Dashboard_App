@@ -17,6 +17,8 @@ class Settings(BaseSettings):
     GEMINI_MODEL: str = "gemini-3.5-flash-lite"
     FILE_ALLOWED_TYPES: List[str] = ["csv", "xlsx", "xls", "json"]
     FILE_MAX_SIZE: int = 200
+    SQL_MAX_ROWS: int = 100000
+    SQL_TIMEOUT_SECONDS: int = 30
 
 
 @lru_cache
