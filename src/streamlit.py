@@ -10,6 +10,8 @@ from pandas.plotting import scatter_matrix
 from helper import *
 from controllers import DataController ,ProjectController
 from app.data.profile import profile_dataframe
+from app.analysis.eda import run_eda
+from app.analysis import charts
 from PIL import Image
         
 # Ignore all warnings
@@ -36,8 +38,9 @@ with st.sidebar:
     summary_stat = "📋Basic Information And summary Statistics"
     general_eda = "📊General EDA"
     dashboard = '🎮Interactive Dashboard'
+    eda_report = '🤖Automated EDA Report'
 
-    choice = st.radio("Navigation", [summary_stat,general_eda,dashboard])
+    choice = st.radio("Navigation", [summary_stat,general_eda,dashboard,eda_report])
 
 
 if choice== summary_stat:
@@ -149,3 +152,50 @@ if choice == dashboard :
         
         analysis_button('box plot',x)
         plt.close(fig)  # after the button: it saves the current figure
+
+
+@st.cache_data(show_spinner="Analysing your data...")
+def _cached_eda(data, target_col):
+    return run_eda(data, target_col)
+
+
+if choice == eda_report:
+    st.title("Automated EDA Report")
+    st.caption("Everything below is computed with statistics (no AI guesses): every sentence comes from a number you can check.")
+    report = _cached_eda(df, target)
+    prof = report["profile"]
+    m1, m2, m3, m4 = st.columns(4)
+    m1.metric("Rows", f"{prof['rows']:,}")
+    m2.metric("Columns", prof['columns'])
+    m3.metric("Numeric columns", sum(1 for k in report["kinds"].values() if k == "numeric"))
+    m4.metric("Findings", len(report["findings"]))
+
+    st.header("Key findings")
+    icons = {"driver": "🎯", "quality": "🧹", "correlation": "🔗", "outliers": "📈", "distribution": "📊", "imbalance": "⚖️"}
+    for f in report["findings"]:
+        st.markdown(f"{icons.get(f['kind'], '•')} {f['text']}")
+
+    tab_t, tab_c, tab_d = st.tabs([f"Drivers of {target}", "Correlations", "Distributions"])
+    with tab_t:
+        tgt = report["target"]
+        if not tgt or not tgt["drivers"]:
+            st.info("No target analysis available for this column.")
+        else:
+            st.plotly_chart(charts.target_distribution(df, target))
+            strong = [d_ for d_ in tgt["drivers"] if d_["p"] < 0.01][:6]
+            for d_ in strong:
+                if tgt["type"] == "categorical" and d_["kind"] == "categorical":
+                    st.plotly_chart(charts.focus_rate_by_category(df, target, d_["column"]))
+                elif tgt["type"] == "categorical":
+                    st.plotly_chart(charts.numeric_by_target(df, target, d_["column"]))
+    with tab_c:
+        if report["correlations"]:
+            st.plotly_chart(charts.correlation_heatmap(df))
+            st.dataframe(pd.DataFrame(report["correlations"]))
+        else:
+            st.info("No strong correlations (|r| >= 0.5) between numeric columns.")
+    with tab_d:
+        st.dataframe(pd.DataFrame(report["numeric"]).set_index("column"))
+        col_pick = st.selectbox("Column to plot", [n["column"] for n in report["numeric"]])
+        if col_pick:
+            st.plotly_chart(charts.histogram(df, col_pick))

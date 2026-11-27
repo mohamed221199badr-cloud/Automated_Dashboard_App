@@ -9,3 +9,4 @@ python-dotenv
 pydantic-settings==2.2.1
 pyparsing>=3.1
 openpyxl
+scipy
