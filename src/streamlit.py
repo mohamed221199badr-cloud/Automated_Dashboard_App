@@ -11,6 +11,7 @@ from helper import *
 from controllers import DataController ,ProjectController
 from app.data.profile import profile_dataframe
 from app.analysis.eda import run_eda
+from app.analysis.insights import run_insights
 from app.analysis import charts
 from app.data.sql import ReadOnlyDB, SQLConnectionError
 from app.security.sql_guard import SQLNotAllowed
@@ -78,8 +79,9 @@ with st.sidebar:
     general_eda = "📊General EDA"
     dashboard = '🎮Interactive Dashboard'
     eda_report = '🤖Automated EDA Report'
+    insights_page = '💡Proactive Insights'
 
-    choice = st.radio("Navigation", [summary_stat,general_eda,dashboard,eda_report])
+    choice = st.radio("Navigation", [summary_stat,general_eda,dashboard,eda_report,insights_page])
 
 
 if choice== summary_stat:
@@ -248,3 +250,34 @@ if choice == eda_report:
                 st.plotly_chart(charts.histogram(df, col_pick))
         else:
             st.info("This dataset has no numeric columns to summarise.")
+
+
+@st.cache_data(show_spinner="Scanning your data for insights...")
+def _cached_insights(data):
+    return run_insights(data)
+
+
+if choice == insights_page:
+    st.title("Proactive Insights")
+    st.caption("The app scans your data on its own and lists what deserves attention, most important first. "
+               "Computed with statistics (no AI guesses); every card shows the numbers behind it.")
+    res = _cached_insights(df)
+    ins = res["insights"]
+    c1, c2, c3 = st.columns(3)
+    c1.metric("Insights shown", len(ins))
+    c2.metric("High priority", sum(1 for i in ins if i["severity"] == "high"))
+    c3.metric("Rows scanned", f"{res['rows']:,}")
+    if not ins:
+        st.success("Nothing unusual found: no notable quality problems, outliers, strong links or segment gaps.")
+    badge = {"high": "🔴 High", "medium": "🟠 Medium", "low": "🟢 Low"}
+    kinds_found = sorted({i["kind"] for i in ins})
+    pick = st.multiselect("Filter by type", kinds_found, default=kinds_found)
+    for i in [i for i in ins if i["kind"] in pick]:
+        with st.container(border=True):
+            st.markdown(f"**{badge[i['severity']]}** · {i['title']}")
+            st.write(i["text"])
+            st.caption(f"Suggested next step: {i['action']}")
+            with st.expander("Evidence"):
+                st.json({"type": i["kind"], "score": i["score"], "columns": i["columns"], **i["evidence"]})
+    if res["detector_errors"]:
+        st.warning("Some checks could not run on this data: " + ", ".join(res["detector_errors"]))
