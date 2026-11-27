@@ -4,6 +4,7 @@ import pandas as pd
 import matplotlib.pyplot as plt 
 import seaborn as sns 
 import io
+import html
 import os
 import warnings
 import numpy as np
@@ -127,19 +128,28 @@ except Exception:
 if choice== summary_stat:
     
     st.image('https://www.datasciencedegreeprograms.net/wp-content/uploads/2021/08/shutterstock_1642441465-2048x1225.jpg')
+    # Cairo (Google Fonts) for the Arabic blocks only. If the font cannot load, the browser falls back to the default font.
+    st.markdown("""<style>
+@import url('https://fonts.googleapis.com/css2?family=Cairo:wght@400;600&display=swap');
+div[data-testid="stVerticalBlock"]:has(> div[data-testid="element-container"] .ar-marker),
+div[data-testid="stVerticalBlock"]:has(> div[data-testid="element-container"] .ar-marker) button p,
+.ar-brief { font-family: 'Cairo', 'Source Sans Pro', sans-serif; }
+.ar-brief { direction: rtl; text-align: right; }
+</style>""", unsafe_allow_html=True)
     with st.expander("📋 ملخص سريع", expanded=False):
         try:
-            st.markdown(_cached_briefing(df))
+            st.markdown(f'<div class="ar-brief">{html.escape(_cached_briefing(df))}</div>', unsafe_allow_html=True)
         except Exception:
             st.caption("تعذر إنشاء الملخص السريع.")
     if _sq:
-        st.markdown("💡 جرّب تسأل:")
-        for _i in range(0, len(_sq), 3):  # side by side, 3 per row, wrapping to the next row
-            for _col, q in zip(st.columns(3), _sq[_i:_i + 3]):
-                if _col.button(q, key=f"sq_{hash(q)}"):
-                    st.session_state["chat_pending"] = q  # the chat page pops this key (a string) and answers it
-                    st.session_state["prefill_question"] = q
-                    st.rerun()
+        with st.container():
+            st.markdown('<span class="ar-marker"></span><div class="ar-brief">💡 جرّب تسأل:</div>', unsafe_allow_html=True)
+            for _i in range(0, len(_sq), 3):  # side by side, 3 per row, wrapping to the next row
+                for _col, q in zip(st.columns(3), _sq[_i:_i + 3]):
+                    if _col.button(q, key=f"sq_{hash(q)}"):
+                        st.session_state["chat_pending"] = q  # the chat page pops this key (a string) and answers it
+                        st.session_state["prefill_question"] = q
+                        st.rerun()
     st.header("1-Sample Of Data")
    
     st.dataframe(df.sample())
