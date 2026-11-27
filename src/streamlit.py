@@ -22,6 +22,7 @@ from app.analysis import charts
 from app.data.sql import ReadOnlyDB, SQLConnectionError
 from app.security.sql_guard import SQLNotAllowed
 from helper.config import get_settings
+from helper.auto_briefing import generate_briefing
 from PIL import Image
         
 # Ignore all warnings
@@ -89,6 +90,23 @@ with st.sidebar:
     chat_page = '💬Chat with your data'
 
     choice = st.radio("Navigation", [summary_stat,general_eda,dashboard,eda_report,insights_page,chat_page])
+
+
+@st.cache_data(show_spinner=False)
+def _cached_briefing(data):
+    try:
+        _c = get_client()
+        _fn = (lambda p: _c.generate(p, max_output_tokens=400).text) if _c.available else None
+    except Exception:
+        _fn = None
+    return generate_briefing(data, llm_client=_fn)
+
+
+with st.expander("📋 ملخص سريع", expanded=True):
+    try:
+        st.markdown(_cached_briefing(df))
+    except Exception:
+        st.caption("تعذر إنشاء الملخص السريع.")
 
 
 if choice== summary_stat:
