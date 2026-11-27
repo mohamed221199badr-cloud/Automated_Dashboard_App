@@ -12,6 +12,9 @@ from controllers import DataController ,ProjectController
 from app.data.profile import profile_dataframe
 from app.analysis.eda import run_eda
 from app.analysis.insights import run_insights
+from app.llm.explain import explain_insights
+from app.llm.gemini import get_client
+import hashlib, json as _json
 from app.analysis import charts
 from app.data.sql import ReadOnlyDB, SQLConnectionError
 from app.security.sql_guard import SQLNotAllowed
@@ -269,6 +272,25 @@ if choice == insights_page:
     c3.metric("Rows scanned", f"{res['rows']:,}")
     if not ins:
         st.success("Nothing unusual found: no notable quality problems, outliers, strong links or segment gaps.")
+    # Optional AI wording. Off by default; one call per click, results kept in the session.
+    _client = get_client()
+    _sig = hashlib.sha256(_json.dumps([(i["title"], i["text"]) for i in ins], sort_keys=True).encode()).hexdigest()
+    if _client.available and ins:
+        st.caption("Optional: Gemini can reword these findings for a non-technical reader. It receives only the finding titles, "
+                   "text and column names (no rows of your data), and any rewrite that changes a number is discarded.")
+        if st.button("Explain in business language"):
+            with st.spinner("Asking Gemini..."):
+                st.session_state["ai_explain"] = (_sig, explain_insights(ins, _client))
+    elif ins:
+        st.caption("AI wording is off: add GOOGLE_API_KEY to src/.env to enable the optional 'Explain in business language' button.")
+    _ai = st.session_state.get("ai_explain")
+    if _ai and _ai[0] == _sig:
+        if _ai[1]["error"]:
+            st.warning(_ai[1]["error"])
+        else:
+            st.success(f"AI wording applied to {_ai[1]['rewritten']} finding(s)"
+                       + (f"; {_ai[1]['rejected']} rewrite(s) discarded because they changed a number" if _ai[1]["rejected"] else "") + ".")
+        ins = _ai[1]["insights"]
     badge = {"high": "🔴 High", "medium": "🟠 Medium", "low": "🟢 Low"}
     kinds_found = sorted({i["kind"] for i in ins})
     pick = st.multiselect("Filter by type", kinds_found, default=kinds_found)
