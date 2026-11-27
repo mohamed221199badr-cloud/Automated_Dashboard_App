@@ -5,7 +5,7 @@ import pytest
 from streamlit.testing.v1 import AppTest
 
 SRC = Path(__file__).resolve().parent.parent / "src"
-VIEWS = ["📋Basic Information And summary Statistics", "📊General EDA", "🎮Interactive Dashboard", "🤖Automated EDA Report", "💡Proactive Insights"]
+VIEWS = ["📋Basic Information And summary Statistics", "📊General EDA", "🎮Interactive Dashboard", "🤖Automated EDA Report", "💡Proactive Insights", "💬Chat with your data"]
 
 
 @pytest.fixture(autouse=True)

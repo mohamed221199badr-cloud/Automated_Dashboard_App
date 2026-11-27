@@ -12,3 +12,4 @@ openpyxl
 scipy
 sqlalchemy>=2.0
 sqlglot
+langgraph>=1.0,<2

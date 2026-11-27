@@ -14,6 +14,8 @@ from app.analysis.eda import run_eda
 from app.analysis.insights import run_insights
 from app.llm.explain import explain_insights
 from app.llm.gemini import get_client
+from app.chat.graph import ask as chat_ask
+from app.chat.tools import Data as ChatData
 import hashlib, json as _json
 from app.analysis import charts
 from app.data.sql import ReadOnlyDB, SQLConnectionError
@@ -83,8 +85,9 @@ with st.sidebar:
     dashboard = '🎮Interactive Dashboard'
     eda_report = '🤖Automated EDA Report'
     insights_page = '💡Proactive Insights'
+    chat_page = '💬Chat with your data'
 
-    choice = st.radio("Navigation", [summary_stat,general_eda,dashboard,eda_report,insights_page])
+    choice = st.radio("Navigation", [summary_stat,general_eda,dashboard,eda_report,insights_page,chat_page])
 
 
 if choice== summary_stat:
@@ -303,3 +306,55 @@ if choice == insights_page:
                 st.json({"type": i["kind"], "score": i["score"], "columns": i["columns"], **i["evidence"]})
     if res["detector_errors"]:
         st.warning("Some checks could not run on this data: " + ", ".join(res["detector_errors"]))
+
+
+@st.cache_resource(show_spinner=False)
+def _chat_data(_df, sig):
+    return ChatData(_df)
+
+
+if choice == chat_page:
+    st.title("Chat with your data")
+    st.caption("Ask in plain language. Every answer is computed by a fixed, pre-written analysis tool (no AI-written code), "
+               "and shows the table and settings behind it.")
+    _client = get_client()
+    st.caption("Wording by Gemini is ON: your question and the column names are sent to Gemini, never the rows." if _client.available
+               else "Running without AI (keyword matching). Add GOOGLE_API_KEY to src/.env for flexible wording.")
+    _sig = hashlib.sha256((",".join(map(str, df.columns)) + str(len(df))).encode()).hexdigest()
+    if st.session_state.get("chat_sig") != _sig:  # new dataset: start a fresh conversation
+        st.session_state["chat_sig"], st.session_state["chat"] = _sig, []
+    chat = st.session_state["chat"]
+    examples = []
+    _num_cols = [c for c in df.columns if pd.api.types.is_numeric_dtype(df[c]) and df[c].nunique() > 5]
+    _cat_cols = [c for c in df.columns if df[c].dtype == object and 2 <= df[c].nunique() <= 12]
+    if _num_cols and _cat_cols:
+        examples = [f"Average {_num_cols[0]} by {_cat_cols[0]}", f"Top 3 {_cat_cols[0]} by {_num_cols[0]}", "What stands out?", "Show missing values"]
+    if not chat and examples:
+        st.write("Try one of these:")
+        _cols = st.columns(len(examples))
+        for _i, _ex in enumerate(examples):
+            if _cols[_i].button(_ex, key=f"ex{_i}"):
+                st.session_state["chat_pending"] = _ex
+    for _m in chat:
+        with st.chat_message(_m["role"]):
+            st.write(_m["text"])
+            if _m["role"] == "assistant" and _m.get("ok"):
+                if _m.get("chart") is not None:
+                    st.plotly_chart(_m["chart"], key=f"ch{_m['n']}")
+                if _m.get("table") is not None:
+                    st.dataframe(_m["table"], hide_index=True)
+                with st.expander("How this was computed"):
+                    st.json({"tool": _m["tool"], "settings": _m["params"], "rows_used": _m["rows_used"],
+                             "chosen_by": _m["planner"], "wording": _m["wording"]})
+    _q = st.chat_input("Ask a question about your data") or st.session_state.pop("chat_pending", None)
+    if _q:
+        _hist = [{"question": m["question"], "tool": m["tool"], "params": m["params"]} for m in chat if m["role"] == "assistant" and m.get("tool")]
+        with st.spinner("Working..."):
+            _a = chat_ask(df, _q, _hist, _client, data=_chat_data(df, _sig))
+        _n = len(chat)
+        chat.append({"role": "user", "text": _a["question"]})
+        chat.append({"role": "assistant", "n": _n, "question": _a["question"], **{k: _a[k] for k in ("text", "table", "chart", "tool", "params", "rows_used", "planner", "wording", "ok")}})
+        st.rerun()
+    if chat and st.button("Clear conversation"):
+        st.session_state["chat"] = []
+        st.rerun()
