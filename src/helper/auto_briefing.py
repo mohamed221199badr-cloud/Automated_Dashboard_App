@@ -19,14 +19,36 @@ def _f(x: float) -> str:
     return f"{x:,.2f}".rstrip("0").rstrip(".")
 
 
-def _template(df: pd.DataFrame, num: pd.DataFrame) -> str:
+def _changes(df: pd.DataFrame, num: pd.DataFrame) -> dict:
+    res, key = {c: None for c in num.columns}, None
+    for c in df.columns:
+        s = df[c].dropna()
+        if pd.api.types.is_datetime64_any_dtype(df[c]):
+            k = df[c]
+        elif df[c].dtype == object and pd.to_numeric(s, errors="coerce").isna().all():
+            k = pd.to_datetime(df[c].astype(str), errors="coerce")
+        else:
+            continue
+        if s.nunique() >= 3 and k.notna().sum() == len(s):
+            key = k
+            break
+    if key is None:
+        return res
+    srt = num.iloc[np.argsort(key.to_numpy(), kind="stable")]
+    for c in num.columns:
+        v = srt[c].dropna()
+        if len(v) >= 3 and v.iloc[0] != 0:
+            res[c] = (v.iloc[-1] - v.iloc[0]) / abs(v.iloc[0]) * 100
+    return res
+
+
+def _template(df: pd.DataFrame, num: pd.DataFrame, chg: dict) -> str:
     miss = df.isna().to_numpy().mean() * 100
     out = [f"تحتوي البيانات على {len(df):,} صفاً و{df.shape[1]} عموداً، منها {num.shape[1]} رقمية، ونسبة القيم الناقصة {miss:.1f}%."]
     for c in list(num.columns)[:3]:
         s = num[c].dropna()
-        first, last = s.iloc[0], s.iloc[-1]
-        chg = f"{(last - first) / abs(first) * 100:+.1f}%" if first != 0 else "غير محسوب (القيمة الأولى صفر)"
-        out.append(f"العمود «{c}»: المجموع {_f(s.sum())} والمتوسط {_f(s.mean())}، والتغير من أول صف إلى آخر صف {chg}.")
+        extra = f"، والتغير من أول قيمة إلى آخر قيمة حسب التاريخ {chg[c]:+.1f}%" if chg.get(c) is not None else ""
+        out.append(f"العمود «{c}»: المجموع {_f(s.sum())} والمتوسط {_f(s.mean())}{extra}.")
     if num.shape[1] == 1:
         s = num.iloc[:, 0].dropna()
         out.append(f"تتراوح قيم «{num.columns[0]}» بين {_f(s.min())} و{_f(s.max())}.")
@@ -55,7 +77,7 @@ def generate_briefing(
         num = num.loc[:, num.notna().any()]
         if num.shape[1] == 0:
             return MSG_NO_NUM
-        text = _template(df, num)
+        text = _template(df, num, _changes(df, num))
         if llm_client is not None:
             try:
                 reply = llm_client("أعد صياغة هذا الملخص بالعربية في 4-5 جمل وبحد أقصى 150 كلمة دون تغيير أي رقم:\n" + text)

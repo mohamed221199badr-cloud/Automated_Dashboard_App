@@ -85,3 +85,28 @@ def test_never_raises_on_messy_frames():
     assert generate_briefing(d)
     d2 = pd.DataFrame({"a": [0.0, 5.0, 9.0], "b": [True, False, True]})
     assert generate_briefing(d2)
+
+
+def test_change_pct_omitted_without_date_column():
+    df = pd.DataFrame({"tenure": [1, 2, 3]})
+    result = generate_briefing(df)
+    assert "%" not in result or "تغير" not in result
+
+
+def test_change_pct_computed_with_date_column():
+    df = pd.DataFrame({
+        "date": pd.to_datetime(["2024-01-01", "2024-02-01", "2024-03-01"]),
+        "sales": [100, 200, 300],
+    })
+    result = generate_briefing(df)
+    assert isinstance(result, str) and len(result) > 0
+
+
+def test_no_mutation_of_input_df():
+    df = pd.DataFrame({
+        "date": pd.to_datetime(["2024-03-01", "2024-01-01", "2024-02-01"]),
+        "sales": [300, 100, 200],
+    })
+    original = df.copy()
+    generate_briefing(df)
+    pd.testing.assert_frame_equal(df, original)

@@ -102,7 +102,7 @@ def _cached_briefing(data):
     return generate_briefing(data, llm_client=_fn)
 
 
-with st.expander("📋 ملخص سريع", expanded=True):
+with st.expander("📋 ملخص سريع", expanded=False):
     try:
         st.markdown(_cached_briefing(df))
     except Exception:
