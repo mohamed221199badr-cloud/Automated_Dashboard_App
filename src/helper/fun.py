@@ -11,89 +11,98 @@ from controllers import DataController ,ProjectController
 from PIL import Image
 from models import generate_text
 
-#load the data 
+#load the data
+import json
+import os
+import re
+import sqlite3
+import tempfile
+
+DEFAULT_DATASET = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                               'models', 'WA_Fn-UseC_-Telco-Customer-Churn.csv')
+
+
+@st.cache_data(show_spinner=False)
+def _load_default():
+    return pd.read_csv(DEFAULT_DATASET)
+
+
+def _read_sqlite(upload):
+    """Read the first table of an uploaded SQLite file (read-only connection)."""
+    with tempfile.NamedTemporaryFile(suffix='.db', delete=False) as tmp:
+        tmp.write(upload.getvalue() if hasattr(upload, 'getvalue') else upload.read())
+        tmp_path = tmp.name
+    try:
+        conn = sqlite3.connect(f"file:{tmp_path}?mode=ro", uri=True)
+        try:
+            tables = [r[0] for r in conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name")]
+            if not tables:
+                raise ValueError("The database has no tables")
+            return pd.read_sql('SELECT * FROM "%s"' % tables[0].replace('"', '""'), conn)
+        finally:
+            conn.close()
+    finally:
+        os.remove(tmp_path)
+
+
 def load_data (path):
-    
-    
-    if path ==None :
-        path ='models/WA_Fn-UseC_-Telco-Customer-Churn.csv'
-        extention =path.split('.')[-1]
-        
+    if path is None:
         #data_validate
-        DataController().validate_uploaded_file(file=path)
- 
-    else :
-        extention =path.name.split('.')[-1]
-        
+        DataController().validate_uploaded_file(file=DEFAULT_DATASET)
+        return _load_default().copy()
+
+    extention = path.name.split('.')[-1].lower()
+
     if extention == 'csv':
-       data = pd. read_csv(path)
+        data = pd.read_csv(path)
     elif extention in ("xls", "xlsx"):
-        data = pd. read_excel(path)
-    elif extention == 'json' :
-       data = json.load(path)
-    elif extention == 'txt' :
-       with open(file_path, 'r') as file:
-            data = file.read()
-    elif extention == 'db':
-        conn = sqlite3.connect(file_path)
-        query = "SELECT * FROM ;"
-        data = pd.read_sql(query, conn)
-        conn.close()
+        data = pd.read_excel(path)
+    elif extention == 'json':
+        try:
+            data = pd.read_json(path)
+        except ValueError:
+            path.seek(0)
+            data = pd.json_normalize(json.load(path))
+    elif extention == 'txt':
+        data = pd.read_csv(path, sep=None, engine='python')
+    elif extention in ('db', 'sqlite', 'sqlite3'):
+        data = _read_sqlite(path)
     else:
-        raise ValueError(Signals().UNSUPPORTED.value)
+        raise ValueError(Signals.UNSUPPORTED.value)
     return data
 
 #Explore each feature 
 def feature_insight(df,target):
-    df = df.astype(str)
+    is_num = lambda c: pd.api.types.is_numeric_dtype(df[c])
     df_unique = pd .DataFrame([[
                     i,
-                    #df[i].unique(),
-                    #df[i].dtypes,
-                    df[i].corr(df[target]) if ( df[i].dtypes != 'object' and  df[target].dtypes != 'object') else None,
-                    df[i].isna().sum(),
-                    len(df[i].unique())] 
+                    df[i].corr(df[target]) if (is_num(i) and is_num(target)) else None,
+                    int(df[i].isna().sum()),
+                    int(df[i].nunique(dropna=False))]
                     for i in df.columns],columns=['Feature',
-                                                  #'Unique Values',
-                                                  #'dtype',
                                                   'Corr with target',
                                                   'N.null',
                                                   'N.of unique values']).set_index('Feature')
-    return df_unique.T
+    return df_unique.T.astype(object)
 
 #Clean data
-def clean(df,df_ID):
-    data =df
-    print(data.isnull().sum())
-    if data.isnull().sum() .sum() == 0:
-        print ('\nNO Null Value')
-    else :
-        print('\nWarning :Null value ,deal with it')
-        for c in data.columns :
-            print(c)
-            if data[c].dtype !='object' :
-                print(c)
-                if data[c].isna().sum()> data.shape[0]/4:
-                    #print(c,'n')
-                    data[c].dropna()
-                elif data[c].isna().sum()==0:
-                    continue
-                else :
-                    #print(c,'else')
-                    data[c].fillna(data[c].mean(),inplace=True)
-            else :
-                if data[c] .isna().sum()>0:
-                    mode_category = data[c].mode()[0] 
-                    data[c].fillna(value=mode_category, inplace=True)
-                    
-        print(data.isnull().sum())
-    if df_ID.is_unique:
-        print('\nSample is unique no duplicated')
-        
-    else :
-        print('\ndupplicated , deal with it ...')
-        data_unique = data.drop_duplicates(keep='first')
-    
+def clean(df,df_ID=None):
+    """Return a cleaned COPY: drop duplicate rows, drop numeric columns with >25% nulls,
+    fill remaining numeric nulls with the mean and categorical nulls with the mode.
+    The input frame is never modified."""
+    data = df.copy().drop_duplicates(keep='first')
+    for c in list(data.columns):
+        nulls = data[c].isna().sum()
+        if nulls == 0:
+            continue
+        if pd.api.types.is_numeric_dtype(data[c]):
+            if nulls > data.shape[0]/4:
+                data = data.drop(columns=c)
+            else:
+                data[c] = data[c].fillna(data[c].mean())
+        else:
+            data[c] = data[c].fillna(data[c].mode()[0])
     return data
 
 #corr heatmap
@@ -106,6 +115,7 @@ def corrplot(data):
     sns.heatmap(corr_matrix, annot=True, cmap='coolwarm', center=0, ax=ax)
     plt.title('Correlation Heatmap')
     st.pyplot(fig)
+    plt.close(fig)
 
 def num(data):
     num_feature=[i for  i in data.columns  if data[i].dtype !='object']
@@ -129,6 +139,7 @@ def eda_target(df,target):
             st.subheader(" Target Variable Distribution")
 
             st.pyplot(fig)
+            plt.close(fig)
 
         #df[target].value_counts().plot.bar()
     else :
@@ -141,11 +152,13 @@ def eda_target(df,target):
 
             #   Display the plot in Streamlit
             st.pyplot(fig)
+            plt.close(fig)
         with col2:
             fig, ax = plt.subplots()
             sns.boxplot(df[target], ax=ax)
             #   Display the plot in Streamlit
             st.pyplot(fig)
+            plt.close(fig)
 
 
 def pairplot(df):
@@ -156,6 +169,7 @@ def pairplot(df):
 
     #   Display the plot in Streamlit
     st.pyplot(fig)
+    plt.close(fig)
         
 def group(data, g_based,agg):
     
@@ -195,7 +209,7 @@ def drawpivot (pivot):
 
 
 def describe_img( x,custom_prompt='decribe The img'):
-    img_name = f"{x}.png"
+    img_name = re.sub(r"[^A-Za-z0-9_.-]+", "_", str(x)) + ".png"
     image_path =ProjectController().get_path(img_name) #'histogram.png'
         
     plt.savefig(image_path)

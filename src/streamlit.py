@@ -59,18 +59,20 @@ if choice== summary_stat:
 
         g1=st.selectbox("1-Select categotical featue 1",cat_f )
     with col2:
-        g2=st.selectbox("1-Select categotical featue 2",set(cat_f)-set([g1]))
+        g2=st.selectbox("1-Select categotical featue 2",sorted(set(cat_f)-set([g1])))
     with col3:
-        val=st.selectbox("1-Select numerical featue",set(num_f))
+        val=st.selectbox("1-Select numerical featue",sorted(set(num_f)))
     with col4:
-        agg=st.selectbox("1-Select aggregation fun",set(['mean','sum','min','max']))
+        agg=st.selectbox("1-Select aggregation fun",['mean','sum','min','max'])
     
     k=[g1,g2]
 
     g,p=group(df[[g1,g2,val]],k,agg)   
     st.dataframe(g)   
     
-    st.pyplot(drawpivot(p))
+    _fig = drawpivot(p)
+    st.pyplot(_fig)
+    plt.close(_fig)
     
 if choice == general_eda:
     st.title('Exploratory Data analysis')
@@ -90,7 +92,6 @@ if choice == dashboard :
     st.title("Play With Feature Visulaizations")
     tap1 ,tap2,tap3 = st.tabs( ["Scatter","Histogram",'boxplot'])
     with tap1:
-        fig, ax = plt.subplots()
         col1 ,col2,col3,col4 =st.columns([.5,.5,.5,.5])
         with col1:
             x = st.selectbox("1Chose Feature To Put in X-axis ",num_f )
@@ -117,6 +118,7 @@ if choice == dashboard :
         st.pyplot(fig)
         
         analysis_button('Hist plot ',x)
+        plt.close(fig)  # after the button: it saves the current figure
     with tap3:
         fig, ax = plt.subplots()
         col1 ,col2 =st.columns([.5,.5])
@@ -130,3 +132,4 @@ if choice == dashboard :
         st.pyplot(fig)
         
         analysis_button('box plot',x)
+        plt.close(fig)  # after the button: it saves the current figure
