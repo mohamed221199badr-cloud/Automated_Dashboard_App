@@ -111,7 +111,7 @@ with st.expander("📋 ملخص سريع", expanded=False):
 
 
 @st.cache_data(show_spinner=False)
-def _cached_questions(cols, _df):
+def _cached_questions(key, _df):
     try:
         _c = get_client()
         _fn = (lambda p: _c.generate(p, max_output_tokens=300).text) if _c.available else None
@@ -120,17 +120,22 @@ def _cached_questions(cols, _df):
     return suggest_questions(_df, llm_client=_fn)
 
 
+_sq_key = (
+    str(df.shape) + "_" +
+    "_".join(map(str, df.columns.tolist())) + "_" +
+    "_".join(str(d) for d in df.dtypes.tolist())
+)
 try:
-    _sq = _cached_questions(df.columns.to_list(), df)
+    _sq = _cached_questions(_sq_key, df)
 except Exception:
     _sq = []
-if _sq:
+if _sq and choice == summary_stat:
     st.markdown("💡 جرّب تسأل:")
     for q in _sq:
         if st.button(q, key=f"sq_{hash(q)}"):
+            st.session_state["chat_pending"] = q  # the chat page pops this key (a string) and answers it
             st.session_state["prefill_question"] = q
             st.rerun()
-
 
 if choice== summary_stat:
     
