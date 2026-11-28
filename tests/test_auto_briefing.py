@@ -169,3 +169,14 @@ def test_single_numeric_column_with_dates_is_at_most_five_sentences():
     d = pd.DataFrame({"date": pd.to_datetime(["2024-01-01", "2024-01-02", "2024-01-03", "2024-01-04"]), "v": [1.0, 2.0, 3.0, 5.0]})
     out = generate_briefing(d)
     assert "أكبر التغيرات" in out and len(re.findall(r"\.(?:\s|$)", out)) <= 5
+
+
+def test_suggested_question_skips_zero_one_flag_columns():
+    d = pd.DataFrame({"flag": [0, 1, 0, 1], "v": [3.0, 4.0, 5.0, 9.0], "g": ["a", "b", "a", "b"]})
+    out = generate_briefing(d)
+    assert "إجمالي v" in out and "إجمالي flag" not in out
+
+
+def test_suggested_question_falls_back_when_only_flags():
+    d = pd.DataFrame({"flag": [0, 1, 0, 1, 1]})
+    assert "سؤال مقترح" in generate_briefing(d)

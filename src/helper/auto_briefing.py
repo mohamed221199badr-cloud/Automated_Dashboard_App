@@ -62,7 +62,10 @@ def _question(df: pd.DataFrame) -> str:
     """First of the suggested questions (template only, from column names), or ''."""
     try:
         from helper.suggested_questions import suggest_questions
-        qs = suggest_questions(df, llm_client=None, n=1)
+        # prefer a column that is not a 0/1 flag (a "total of a flag" question is weak); fall back to all columns
+        flags = [c for c in df.select_dtypes(include="number").columns if df[c].dropna().nunique() <= 2]
+        view = df.drop(columns=flags)
+        qs = suggest_questions(view if not view.select_dtypes(include="number").empty else df, llm_client=None, n=1)
         q = str(qs[0]).strip().replace(".", " ") if qs else ""
         return f"سؤال مقترح للاستكشاف: «{q}»." if q else ""
     except Exception:
