@@ -26,6 +26,7 @@ from helper.config import get_settings
 from helper.auto_briefing import generate_briefing
 from helper.suggested_questions import suggest_questions
 from helper.explain_change import explain_change
+from helper.data_story import build_story
 from PIL import Image
         
 # Ignore all warnings
@@ -198,6 +199,28 @@ div[data-testid="stVerticalBlock"]:has(> div[data-testid="element-container"] .a
                     st.info("مش قادر أحسب التغيير للاختيار ده. جرّب مؤشر أو تصنيف تاني.")
                 if (_w["m"], _w["d"]) != (_m, _d):
                     st.caption("غيّرت الاختيار بعد آخر نتيجة. اضغط «اشرح التغيير» لتحديثها.")
+    with st.container():  # data story: fixed numbers from code, optional Gemini rewording (numbers must stay identical)
+        st.markdown(_WHY_CSS + '<span class="why-marker"></span>', unsafe_allow_html=True)
+        st.markdown("### 🎬 قصة البيانات")
+        st.caption("بتجمّع أهم الأرقام اللي اتحسبت فوق في قصة قصيرة: مقدمة و3 نقط وخاتمة، تقدر تنسخها وتستخدمها كسكريبت أو مقال.")
+        _sw = st.session_state.get("why_result")
+        _swhy = None
+        if _sw and _sw.get("sig") == (df.shape, tuple(map(str, df.columns))):
+            _swhy = {"m": _sw["m"], "d": _sw["d"], **_sw["res"]}
+        if st.button("حوّلها لقصة", key="story_btn"):
+            try:
+                _c = get_client()
+                _fn = (lambda p: _c.generate(p, max_output_tokens=500).text) if _c.available else None
+            except Exception:
+                _fn = None
+            st.session_state["story"] = {"sig": (df.shape, tuple(map(str, df.columns))), "res": build_story(df, _swhy, llm_client=_fn)}
+        _st = st.session_state.get("story")
+        if _st and _st["sig"] == (df.shape, tuple(map(str, df.columns))):
+            if _st["res"]["text"]:
+                st.text_area("النص (انسخه)", _st["res"]["text"], height=300, key="story_text_%d" % hash(_st["res"]["text"]))
+                st.caption("الأرقام محسوبة بالكود. " + ("اتعاد صياغتها بالذكاء الاصطناعي مع التأكد إن الأرقام ما اتغيرتش." if _st["res"]["reworded"] else "النص ده من قالب ثابت."))
+            else:
+                st.info("مفيش بيانات رقمية كفاية أعمل منها قصة.")
     st.header("1-Sample Of Data")
    
     st.dataframe(df.sample())
