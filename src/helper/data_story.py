@@ -84,7 +84,7 @@ def _template(df: pd.DataFrame, num: pd.DataFrame, why: Optional[Dict]) -> Dict:
     c0 = _business_col(num)
     s = num[c0].dropna() if c0 is not None else pd.Series(dtype=float)
     if c0 is not None and len(s):
-        extra.append(f"«{c0}» مجموعه {_f(s.sum())} ومتوسطه {_f(s.mean())}.")
+        extra.append(f"إجمالي «{c0}» في الداتا كلها: {_f(s.sum())}.")
     pts += extra[:2]
     pts = pts[:3]
     opening = "تعالى نحكي قصة البيانات دي، من غير تعقيد."

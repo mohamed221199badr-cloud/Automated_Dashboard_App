@@ -150,8 +150,8 @@ def _script(i: int, p: str, nm: "_Names", d: pd.DataFrame) -> Dict:
         ksp = ("ومفيش فيها أعمدة أرقام تتحسب. " if kk == 0 else "منهم عمود واحد بس أرقام. " if kk == 1
                else f"منهم {say(k)} أعمدة أرقام تقدر تحسب عليها. ")
         sp = (f"عندك {cnt(rows, 'صف', 'صفوف')} و{cnt(cols, 'عمود', 'أعمدة', 'عمودين')}. " + ksp
-              + ("ومفيش قيم ناقصة، يعني الأرقام مبنية على داتا كاملة. " if none_missing
-                 else "وفيه قيم ناقصة قليلة جدا. " if tiny else f"وفيه {say(miss, True)} قيم ناقصة، فخد الأرقام بحذر. ") + nxt)
+              + ("ومفيش قيم ناقصة. " if none_missing
+                 else "وفيه قيم ناقصة قليلة جدا. " if tiny else f"وفيه {say(miss, True)} قيم ناقصة، فخد الأرقام بحذر. "))
         return {"meaning": meaning, "next": nxt, "speech": sp}
     if "أكبر التغيرات" in p:
         items = re.findall(r"«(.+?)» (زاد|قلّ|ثبت) بنسبة ([\d.]+)%", p)
@@ -185,12 +185,12 @@ def _script(i: int, p: str, nm: "_Names", d: pd.DataFrame) -> Dict:
             nxt = "راجع الصف ده بنفسك قبل ما تبني عليه قرار."
             return {"meaning": meaning, "next": nxt,
                     "speech": f"فيه قيمة غريبة في {nm.col(a.group(1))}، في الصف رقم {say(a.group(2))}، وقيمتها {say(a.group(3))}. " + meaning + " " + nxt}
-    t = re.search(r"«(.+?)» مجموعه ([+-]?[\d,.]+) ومتوسطه ([+-]?[\d,.]+)", p)
+    t = re.search(r"إجمالي «(.+?)» في الداتا كلها: ([+-]?[\d,.]+?)\.?$", p)
     if t:
         meaning = "ده الرقم الكلي اللي بتحاسب عليه، يعني الحجم الحقيقي للشغل."
         nxt = "القرار: قارن الرقم ده بالفترة اللي فاتت أو بهدفك، عشان تعرف ماشي كويس ولا محتاج تتحرك."
         return {"body": f"إجمالي «{t.group(1)}» في الداتا كلها: {t.group(2)}.", "meaning": meaning, "next": nxt,
-                "speech": f"إجمالي {nm.col(t.group(1))} في الداتا كلها {say(t.group(2))}. " + meaning + " " + nxt}
+                "speech": f"إجمالي {nm.col(t.group(1))} في الداتا كلها {say(t.group(2))}. قارنه بالفترة اللي فاتت أو بهدفك، وشوف ماشي كويس ولا محتاج تتحرك."}
     return {"meaning": "", "next": "", "speech": speech_text(p)}
 
 
@@ -253,7 +253,7 @@ def business_insights(d: pd.DataFrame, why: Optional[Dict], nm: "_Names", limit:
                                 "meaning": "ده خطر وفرصة: لو الفئة دي اتأثرت الإجمالي هيتأثر جامد، ولو حميتها تحمي الجزء الأكبر من الرقم.",
                                 "next": "القرار: احمي الفئة دي، وجرّب مجهود صغير على الفئات التانية وقيّس النتيجة.",
                                 "speech": f"فئة واحدة بس، {nm.cat(top)}، بتمثل {say(v, True)} من إجمالي {mn_}، مع إنها {say(rows_pct, True)} بس من السجلات. من بين {'فئتين بس' if k == 2 else say(k) + ' فئات'}. "
-                                          "ده خطر لو الفئة دي اتأثرت، وفي نفس الوقت فرصة لو حميتها. القرار: احمي الفئة دي، وجرّب مجهود صغير على الفئات التانية وشوف النتيجة."})
+                                          "القرار: احمي الفئة دي، وجرّب مجهود صغير على الباقي وشوف النتيجة."})
             mean = d.assign(_v=x_).groupby(g_, dropna=True)["_v"].agg(["mean", "count"])
             mean = mean[mean["count"] >= 3].dropna().sort_values("mean", ascending=False)
             if len(mean) >= 2 and mean["mean"].iloc[-1] > 0:
@@ -267,7 +267,7 @@ def business_insights(d: pd.DataFrame, why: Optional[Dict], nm: "_Names", limit:
                                 "meaning": "فيه فرق كبير بين الفئات. لو قرّبت الأضعف من الأعلى ممكن النتايج تتحسن، وده مش مضمون، تستاهل تتجرب.",
                                 "next": "القرار: جرّب على فئة ضعيفة نفس اللي بيشتغل في الأعلى، وقارن النتيجة. الداتا مش بتقول سبب الفرق.",
                                 "speech": f"كل سجل في أعلى فئة بيجيب {mn_} حوالي {say(hi)}، وفي أقل فئة حوالي {say(lo)}. يعني الأعلى بتجيب أكتر بنسبة {say(gap, True)}. "
-                                          "لو قرّبت الأضعف من الأعلى ممكن النتايج تتحسن، ده مش مضمون وتستاهل تتجرب. القرار: جرّب على فئة ضعيفة نفس اللي بيشتغل في الأعلى وقارن النتيجة. والداتا مش بتقول سبب الفرق."})
+                                          "ده مش مضمون، بس يستاهل تجربة. القرار: جرّب على فئة ضعيفة نفس اللي بيشتغل في الأعلى وقارن النتيجة."})
         xs = x.dropna()
         if len(xs) >= 20 and (xs >= 0).all() and xs.sum() > 0:
             n_top = max(1, int(round(len(xs) * 0.2)))
@@ -279,7 +279,7 @@ def business_insights(d: pd.DataFrame, why: Optional[Dict], nm: "_Names", limit:
                             "meaning": "الفلوس متركزة في عدد قليل من الصفوف، يعني حمايتهم أهم من أي حاجة تانية.",
                             "next": "القرار: اعرف مين الصفوف دي واحميها، وجرّب تعمل منها أكتر.",
                             "speech": f"أعلى {say(20)} في المية من الصفوف، يعني {say(n_top)} صف، بتجيب {say(share, True)} من إجمالي {mn}. "
-                                      "يعني الفلوس متركزة في عدد قليل. القرار: اعرف مين دول واحميهم، وجرّب تعمل منهم أكتر."})
+                                      "القرار: اعرف مين دول واحميهم، وجرّب تعمل منهم أكتر."})
         if len(xs) >= 20 and xs.sum() > 0 and (xs >= 0).all():
             q1, q3 = xs.quantile(0.25), xs.quantile(0.75)
             hi_cut = q3 + 3 * (q3 - q1)
@@ -293,7 +293,7 @@ def business_insights(d: pd.DataFrame, why: Optional[Dict], nm: "_Names", limit:
                                 "meaning": "شوية صفوف قليلة بتحرك جزء كبير من الإجمالي. لو حقيقية فهي فرصة، ولو غلط فهي بتضلل قراراتك.",
                                 "next": "القرار: راجع الصفوف دي قبل ما تبني عليها. لو حقيقية ركّز عليها، ولو غلط صححها.",
                                 "speech": f"{say(len(big))} صف بس، يعني {say(row_pct, True)} من الصفوف، قيمهم بعيدة جدا عن الباقي في {mn}. "
-                                          f"ومع ذلك بيمثلوا {say(tot_pct, True)} من الإجمالي. لو حقيقية فهي فرصة، ولو غلط فهي بتضلل قراراتك. القرار: راجعها قبل ما تبني عليها."})
+                                          f"ومع ذلك بيمثلوا {say(tot_pct, True)} من الإجمالي. القرار: راجعها قبل ما تبني عليها."})
         dc = _date_col(d)
         if dc is not None and (x.dropna() >= 0).all():
             dv = d[dc].dropna()
@@ -315,7 +315,7 @@ def business_insights(d: pd.DataFrame, why: Optional[Dict], nm: "_Names", limit:
                                 "meaning": "ده خطر: نقطة هبوط واضحة في الأرقام. الداتا مش بتقول سببه.",
                                 "next": "القرار: دوّر على اللي اتغير في الشهر ده، وشوف هل الرقم رجع بعدها قبل ما تقرر.",
                                 "speech": f"أكبر هبوط في إجمالي {mn} كان في شهر واحد، نزل {say(abs(chg.min()), True)} عن الشهر اللي قبله. "
-                                          "ده خطر، والداتا مش بتقول السبب. القرار: دوّر على اللي اتغير في الشهر ده، وشوف هل الرقم رجع بعدها."})
+                                          "القرار: دوّر على اللي اتغير في الشهر ده، وشوف هل الرقم رجع بعدها."})
     except Exception:  # noqa: BLE001
         logger.warning("insights failed", exc_info=True)
         return []
@@ -350,7 +350,8 @@ def build_slides(df: pd.DataFrame, story: Dict, why: Optional[Dict] = None) -> L
     nm = _Names(d.columns)
     for ins in business_insights(d, why, nm, limit=2):  # the finding the owner probably missed leads
         slides.append({"kind": "point", **ins})
-    for i, p in enumerate(story["points"], 1):
+    pts = [p for p in story["points"] if not ("لو سألنا ليه" in p and "مش تغيّر زمني" in p)]  # row-halves comparison is weak for an owner
+    for i, p in enumerate(pts or story["points"], 1):
         chart = None
         if "أكبر التغيرات" in p and top:
             if len(top) == 1 and date:

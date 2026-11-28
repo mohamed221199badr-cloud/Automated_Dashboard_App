@@ -172,7 +172,7 @@ def test_story_point_three_skips_flags_and_ids():
     st = build_story(df)
     assert "«amount»" in " ".join(st["points"]) and "«flag»" not in " ".join(st["points"])
     only_flag = pd.DataFrame({"flag": [0, 1] * 10, "g": list("ab") * 10})
-    assert "مجموعه" not in " ".join(build_story(only_flag)["points"])
+    assert "إجمالي «" not in " ".join(build_story(only_flag)["points"])
 
 
 def test_outlier_insight_quantifies_impact():
@@ -380,6 +380,20 @@ def test_no_statistics_jargon_anywhere_in_the_video_text():
         for s_ in sv.build_slides(df, build_story(df, _why() if "date" in df.columns else None)):
             txt = " ".join(str(s_.get(k, "")) for k in ("title", "body", "meaning", "next", "speech")) + str((s_.get("chart") or {}).get("title", ""))
             assert not any(b in txt for b in banned), (b, txt)
+
+
+def test_written_story_has_no_mean_wording_and_states_the_exact_total():
+    df = _skewed()
+    txt = " ".join(build_story(df)["points"])
+    assert "متوسط" not in txt and f"{df['amount'].sum():,.2f}" in txt or "إجمالي «amount»" in txt
+
+
+def test_halves_comparison_is_not_in_the_video_but_a_dated_why_is():
+    no_date = pd.DataFrame({"g": list("ab") * 20, "v": [float(i % 9) + 1 for i in range(40)]})
+    why = {"m": "v", "d": "g", "mode": "halves", "items": [{"category": "a", "delta": 5.0, "pct": 1.0}]}
+    assert not any("نص" in x["body"] and "أكبر فرق" in x["body"] for x in sv.build_slides(no_date, build_story(no_date, why), why))
+    df = _dated()
+    assert any("أكبر مساهم" in x["body"] for x in sv.build_slides(df, build_story(df, _why()), _why()))
 
 
 def test_total_slide_states_the_exact_total():
