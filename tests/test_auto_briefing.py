@@ -47,9 +47,9 @@ def test_no_anomaly_message():
     assert "لم أجد قيماً شاذة" in generate_briefing(d)
 
 
-def test_single_numeric_column_still_four_sentences():
+def test_single_numeric_column_has_five_sentences():
     out = generate_briefing(pd.DataFrame({"a": [1.0, 2.0, 3.0, 4.0, 5.0]}))
-    assert len(re.findall(r"\.(?:\s|$)", out)) == 4 and "تتراوح" in out
+    assert len(re.findall(r"\.(?:\s|$)", out)) == 5 and "تتراوح" in out
 
 
 def test_llm_success_is_used_and_receives_template(df):
@@ -110,3 +110,62 @@ def test_no_mutation_of_input_df():
     original = df.copy()
     generate_briefing(df)
     pd.testing.assert_frame_equal(df, original)
+
+
+def _dated():
+    return pd.DataFrame({
+        "date": pd.to_datetime(["2024-03-01", "2024-01-01", "2024-02-01", "2024-04-01"]),  # unsorted on purpose
+        "a": [150.0, 100.0, 120.0, 200.0],   # +100% by date
+        "b": [40.0, 50.0, 45.0, 30.0],       # -40%
+        "c": [11.0, 10.0, 10.5, 10.8],       # +8%
+        "d": [5.0, 5.5, 5.2, 5.1],           # -7.3%
+        "flag": [1, 0, 0, 1],
+        "region": ["x", "y", "x", "y"],
+    })
+
+
+def test_kpi_sentence_ranks_top_three_by_abs_change_by_date():
+    out = generate_briefing(_dated())
+    kpi = next(s for s in out.split("حسب التاريخ:")[1:2])
+    assert "«a» ارتفع بنسبة 100.0%" in kpi and "«b» انخفض بنسبة 40.0%" in kpi and "«c» ارتفع بنسبة 8.0%" in kpi
+    assert kpi.index("«a»") < kpi.index("«b»") < kpi.index("«c»")
+    assert "«d»" not in kpi and "«flag»" not in kpi
+
+
+def test_no_date_column_means_no_change_sentence(df):
+    out = generate_briefing(df)
+    assert "حسب التاريخ" not in out and "أكبر التغيرات" not in out
+
+
+def test_object_date_strings_are_not_used_for_changes():
+    d = pd.DataFrame({"when": ["2024-01-01", "2024-01-02", "2024-01-03"], "v": [1.0, 2.0, 4.0]})
+    assert "أكبر التغيرات" not in generate_briefing(d)
+
+
+def test_suggested_question_present_and_matches_helper(df):
+    from helper.suggested_questions import suggest_questions
+    out = generate_briefing(df)
+    assert "سؤال مقترح للاستكشاف" in out and suggest_questions(df, n=1)[0] in out
+
+
+def test_briefing_stays_at_most_five_sentences_with_dates():
+    out = generate_briefing(_dated())
+    assert 4 <= len(re.findall(r"\.(?:\s|$)", out)) <= 5 and len(out.split()) <= 150
+
+
+def test_question_helper_failure_does_not_break_briefing(monkeypatch):
+    import helper.suggested_questions as sq
+    monkeypatch.setattr(sq, "suggest_questions", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("x")))
+    out = generate_briefing(pd.DataFrame({"a": [1.0, 2.0, 3.0]}))
+    assert "العمود" in out and "سؤال مقترح" not in out
+
+
+def test_all_nan_and_zero_first_value_do_not_raise():
+    d = pd.DataFrame({"date": pd.to_datetime(["2024-01-01", "2024-01-02", "2024-01-03"]), "z": [0.0, 1.0, 2.0], "n": [None, None, None]})
+    assert isinstance(generate_briefing(d), str)
+
+
+def test_single_numeric_column_with_dates_is_at_most_five_sentences():
+    d = pd.DataFrame({"date": pd.to_datetime(["2024-01-01", "2024-01-02", "2024-01-03", "2024-01-04"]), "v": [1.0, 2.0, 3.0, 5.0]})
+    out = generate_briefing(d)
+    assert "أكبر التغيرات" in out and len(re.findall(r"\.(?:\s|$)", out)) <= 5

@@ -25,9 +25,7 @@ def _changes(df: pd.DataFrame, num: pd.DataFrame) -> dict:
         s = df[c].dropna()
         if pd.api.types.is_datetime64_any_dtype(df[c]):
             k = df[c]
-        elif df[c].dtype == object and pd.to_numeric(s, errors="coerce").isna().all():
-            k = pd.to_datetime(df[c].astype(str), errors="coerce")
-        else:
+        else:  # only real datetime columns: text is never parsed here, no fake "change" from row order
             continue
         if s.nunique() >= 3 and k.notna().sum() == len(s):
             key = k
@@ -42,14 +40,45 @@ def _changes(df: pd.DataFrame, num: pd.DataFrame) -> dict:
     return res
 
 
+def _top_kpis(num: pd.DataFrame, chg: dict, n: int = 3) -> list:
+    """Top n numeric columns by |% change| (first to last by date). Skips 0/1 flags and counter-like ID columns."""
+    rows = []
+    for c, v in chg.items():
+        if v is None or not np.isfinite(v):
+            continue
+        s = num[c].dropna()
+        if s.nunique() <= 2 or (pd.api.types.is_integer_dtype(num[c]) and s.nunique() == len(s)):
+            continue
+        rows.append((c, float(v)))
+    return sorted(rows, key=lambda t: abs(t[1]), reverse=True)[:n]
+
+
+def _kpi_sentence(top: list) -> str:
+    parts = [f"«{c}» {'ارتفع' if v > 0 else 'انخفض' if v < 0 else 'ثبت'} بنسبة {abs(v):.1f}%" for c, v in top]
+    return "أكبر التغيرات من أول قيمة إلى آخر قيمة حسب التاريخ: " + "، ".join(parts) + "."
+
+
+def _question(df: pd.DataFrame) -> str:
+    """First of the suggested questions (template only, from column names), or ''."""
+    try:
+        from helper.suggested_questions import suggest_questions
+        qs = suggest_questions(df, llm_client=None, n=1)
+        q = str(qs[0]).strip().replace(".", " ") if qs else ""
+        return f"سؤال مقترح للاستكشاف: «{q}»." if q else ""
+    except Exception:
+        return ""
+
+
 def _template(df: pd.DataFrame, num: pd.DataFrame, chg: dict) -> str:
     miss = df.isna().to_numpy().mean() * 100
     out = [f"تحتوي البيانات على {len(df):,} صفاً و{df.shape[1]} عموداً، منها {num.shape[1]} رقمية، ونسبة القيم الناقصة {miss:.1f}%."]
-    for c in list(num.columns)[:3]:
+    top = _top_kpis(num, chg)
+    if top:
+        out.append(_kpi_sentence(top))
+    for c in list(num.columns)[:1 if top else 2]:  # keep the whole briefing at 5 sentences at most
         s = num[c].dropna()
-        extra = f"، والتغير من أول قيمة إلى آخر قيمة حسب التاريخ {chg[c]:+.1f}%" if chg.get(c) is not None else ""
-        out.append(f"العمود «{c}»: المجموع {_f(s.sum())} والمتوسط {_f(s.mean())}{extra}.")
-    if num.shape[1] == 1:
+        out.append(f"العمود «{c}»: المجموع {_f(s.sum())} والمتوسط {_f(s.mean())}.")
+    if num.shape[1] == 1 and not top:
         s = num.iloc[:, 0].dropna()
         out.append(f"تتراوح قيم «{num.columns[0]}» بين {_f(s.min())} و{_f(s.max())}.")
     z = (num - num.mean()) / num.std(ddof=0).replace(0, np.nan)
@@ -59,6 +88,9 @@ def _template(df: pd.DataFrame, num: pd.DataFrame, chg: dict) -> str:
         out.append(f"أبرز قيمة شاذة في «{col}» عند الصف رقم {row + 1} وقيمتها {_f(val)} (z = {z.max():.1f}).")
     else:
         out.append("لم أجد قيماً شاذة واضحة في الأعمدة الرقمية.")
+    q = _question(df)
+    if q:
+        out.append(q)
     return " ".join(out)
 
 
