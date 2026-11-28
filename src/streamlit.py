@@ -402,17 +402,6 @@ if choice == chat_page:
                             st.rerun()
             if not _client.available:
                 st.caption("ℹ️ الأسئلة بالعربي تحتاج مفتاح Gemini.")
-    examples = []
-    _num_cols = [c for c in df.columns if pd.api.types.is_numeric_dtype(df[c]) and df[c].nunique() > 5]
-    _cat_cols = [c for c in df.columns if df[c].dtype == object and 2 <= df[c].nunique() <= 12]
-    if _num_cols and _cat_cols:
-        examples = [f"Average {_num_cols[0]} by {_cat_cols[0]}", f"Top 3 {_cat_cols[0]} by {_num_cols[0]}", "What stands out?", "Show missing values"]
-    if not chat and examples:
-        st.write("Try one of these:")
-        _cols = st.columns(len(examples))
-        for _i, _ex in enumerate(examples):
-            if _cols[_i].button(_ex, key=f"ex{_i}"):
-                st.session_state["chat_pending"] = _ex
     for _m in chat:
         with st.chat_message(_m["role"]):
             st.write(_m["text"])
