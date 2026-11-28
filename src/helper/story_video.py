@@ -350,7 +350,12 @@ def build_slides(df: pd.DataFrame, story: Dict, why: Optional[Dict] = None) -> L
     nm = _Names(d.columns)
     for ins in business_insights(d, why, nm, limit=2):  # the finding the owner probably missed leads
         slides.append({"kind": "point", **ins})
-    pts = [p for p in story["points"] if not ("لو سألنا ليه" in p and "مش تغيّر زمني" in p)]  # row-halves comparison is weak for an owner
+    weak = ({f"{abs(float(x['delta'])):,.2f}" for x in (why or {}).get("items", [])}
+            if why and why.get("mode") != "temporal" else set())  # row-halves "why": found by its number, since the model may reword the text
+
+    def _weak(p):
+        return ("لو سألنا ليه" in p and "مش تغيّر زمني" in p) or any(w in p for w in weak)
+    pts = [p for p in story["points"] if not _weak(p)]  # row-halves comparison is weak for an owner
     for i, p in enumerate(pts or story["points"], 1):
         chart = None
         if "أكبر التغيرات" in p and top:

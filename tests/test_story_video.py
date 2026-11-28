@@ -471,3 +471,14 @@ def test_video_never_exceeds_cap_with_long_voice(monkeypatch):
         subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-f", "lavfi", "-i", "anullsrc=r=24000:cl=mono", "-t", "40", "-c:a", "libmp3lame", out], check=True)
     r = sv.make_story_video(df, st, None, tts=slow_tts)
     assert r["ok"] and r["seconds"] <= sv.MAX_SECONDS
+
+
+def test_reworded_why_point_is_dropped_by_its_number():
+    df = _dated()
+    why = {"m": "a", "d": "region", "mode": "halves", "items": [{"category": "x", "delta": 1359.0, "pct": 3.0}]}
+    st = {"title": "t", "opening": "o", "closing": "c",
+          "points": ["في يوم لاحظنا إن «a» اتغير، وأكبر سبب كان «x» بفرق +1,359.00 لما قارنا النص التاني بالأول.",
+                     "البيانات فيها 4 صف و3 عمود."]}
+    titles = [s["body"] for s in sv.build_slides(df, st, why)]
+    assert not any("1,359.00" in b for b in titles)
+    assert any("4 صف" in b for b in titles)
