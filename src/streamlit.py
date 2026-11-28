@@ -125,6 +125,12 @@ div[data-testid="stVerticalBlock"]:has(> div[data-testid="element-container"] .a
 div[data-testid="stVerticalBlock"]:has(> div[data-testid="element-container"] .ar-marker) button { width: 100%; min-height: 4.5rem; direction: rtl; }
 </style>"""
 
+# The "why?" section reuses the Cairo font already loaded by the briefing CSS (no second font load), RTL for Arabic.
+_WHY_CSS = """<style>
+div[data-testid="stVerticalBlock"]:has(> div[data-testid="element-container"] .why-marker) { direction: rtl; text-align: right; }
+div[data-testid="stVerticalBlock"]:has(> div[data-testid="element-container"] .why-marker) * { font-family: 'Cairo', 'Source Sans Pro', sans-serif; }
+</style>"""
+
 
 def _sq_emoji(q):  # generic emoji by question type, used for the button label only
     return "🧮" if "إجمالي" in q else "📊" if "متوسط" in q else "📈" if "تغير" in q else "💡"
@@ -147,22 +153,44 @@ div[data-testid="stVerticalBlock"]:has(> div[data-testid="element-container"] .a
             st.markdown(f'<div class="ar-brief">{html.escape(_cached_briefing(df))}</div>', unsafe_allow_html=True)
         except Exception:
             st.caption("تعذر إنشاء الملخص السريع.")
-    st.markdown("### 🔍 ليه؟")
-    _num_cols = df.select_dtypes(include='number').columns.tolist()
-    _cat_cols = [c for c in df.select_dtypes(include=['object','category']).columns if 2 <= df[c].nunique() <= 50]
-    if _num_cols and _cat_cols:
-        _m = st.selectbox("المؤشر", _num_cols, key="why_metric")
-        _d = st.selectbox("التصنيف", _cat_cols, key="why_dim")
-        if st.button("اشرح التغيير", key="why_btn"):
-            _res = explain_change(df, _m, _d, n=3)
-            if _res:
-                for _r in _res:
-                    _sign = "▲" if _r["delta"] > 0 else "▼"
-                    st.write(f"{_sign} {_r['category']}: {_r['delta']:+.2f} ({_r['pct']:+.1f}%)")
-            else:
-                st.info("مش قادر أحسب التغيير. جرّب عمود تاني.")
-    else:
-        st.caption("لازم عمود رقمي + عمود تصنيفي.")
+    with st.container():
+        st.markdown(_WHY_CSS + '<span class="why-marker"></span>', unsafe_allow_html=True)
+        st.markdown("### 🔍 ليه؟")
+        st.caption("اختار رقم عايز تفهم تغيّر ليه (المؤشر) وطريقة تقسيمه (التصنيف)، وهنوريك أكتر 3 فئات أثّرت في التغيير. "
+                   "الأداة بتقارن النص التاني من الصفوف بالنص الأول، فهي أدق لما الصفوف مترتبة بالوقت.")
+        _num_cols = df.select_dtypes(include='number').columns.tolist()
+        _cat_cols = [c for c in df.select_dtypes(include=['object','category']).columns if 2 <= df[c].nunique() <= 50]
+        if _num_cols and _cat_cols:
+            # sensible default: put columns that are not 0/1 flags or unique IDs first (all stay selectable)
+            _good = [c for c in _num_cols if 2 < df[c].nunique() < len(df)]
+            _num_cols = _good + [c for c in _num_cols if c not in _good]
+            _c1, _c2 = st.columns(2)
+            _m = _c1.selectbox("المؤشر (رقم)", _num_cols, key="why_metric", help="العمود الرقمي اللي عايز تعرف سبب تغيره")
+            _d = _c2.selectbox("التصنيف (فئات)", _cat_cols, key="why_dim", help="العمود اللي هنقسّم عليه التغيير")
+            _wsig = (df.shape, tuple(map(str, df.columns)))
+            if st.button("اشرح التغيير", key="why_btn", type="primary"):
+                st.session_state["why_result"] = {"m": _m, "d": _d, "sig": _wsig, "res": explain_change(df, _m, _d, n=3)}
+            _w = st.session_state.get("why_result")
+            if _w and _w["sig"] == _wsig:  # the last result stays visible; it says which choice it belongs to
+                if _w["res"]:
+                    _top = _w["res"][0]
+                    st.markdown(f"أكبر تأثير على **{_w['m']}** جه من **{_top['category']}**: {_top['delta']:+,.2f}")
+                    _rows = []
+                    for _r in _w["res"]:
+                        _cat = str(_r["category"])
+                        for _ch in "\\`*_[]|<>~":
+                            _cat = _cat.replace(_ch, "\\" + _ch)
+                        _sign = "▲" if _r["delta"] > 0 else "▼" if _r["delta"] < 0 else "▬"
+                        _rows.append(f"| {_sign} | {_cat} | {_r['delta']:+,.2f} | {_r['pct']:+.1f}% |")
+                    st.markdown("| | الفئة | التغيير | النسبة من إجمالي النص الأول |\n|:--:|:--|--:|--:|\n" + "\n".join(_rows))
+                    st.caption(f"النتيجة دي لـ «{_w['m']}» حسب «{_w['d']}». ▲ زيادة و▼ نقص في النص التاني مقارنة بالأول. "
+                               "النسبة = حجم التغيير ÷ إجمالي المؤشر في النص الأول.")
+                else:
+                    st.info("مش قادر أحسب التغيير للاختيار ده. جرّب مؤشر أو تصنيف تاني.")
+                if (_w["m"], _w["d"]) != (_m, _d):
+                    st.caption("غيّرت الاختيار بعد آخر نتيجة. اضغط «اشرح التغيير» لتحديثها.")
+        else:
+            st.caption("الأداة دي محتاجة عمود رقمي وعمود تصنيفي (نص فيه من 2 الى 50 قيمة مختلفة).")
     st.header("1-Sample Of Data")
    
     st.dataframe(df.sample())
