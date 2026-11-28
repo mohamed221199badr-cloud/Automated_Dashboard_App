@@ -223,7 +223,12 @@ div[data-testid="stVerticalBlock"]:has(> div[data-testid="element-container"] .a
                 _vkey = (_st["sig"], _st["res"]["text"])
                 if st.button("🎥 اعمل فيديو", key="story_video_btn"):
                     with st.spinner("بجهّز الفيديو... ممكن ياخد وقت"):
-                        st.session_state["story_video"] = {"key": _vkey, "res": make_story_video(df, _st["res"], _st.get("why"), tts=default_tts)}
+                        try:
+                            _c2 = get_client()
+                            _vfn = (lambda p: _c2.generate(p, max_output_tokens=600).text) if _c2.available else None
+                        except Exception:
+                            _vfn = None
+                        st.session_state["story_video"] = {"key": _vkey, "res": make_story_video(df, _st["res"], _st.get("why"), tts=default_tts, llm_client=_vfn)}
                 st.caption("الصوت بيتعمل بخدمة خارجية مجانية (نص القصة بيتبعت لها).")
                 _sv = st.session_state.get("story_video")
                 if _sv and _sv["key"] == _vkey:

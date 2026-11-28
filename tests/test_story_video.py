@@ -416,3 +416,51 @@ def test_concentration_states_the_group_size_next_to_its_share():
     c = [i for i in sv.business_insights(df, None, sv._Names(), limit=5) if i["title"] == "خطر تركّز"][0]
     rows_pct = (df["grp"] == "A").sum() / len(df) * 100
     assert _has(c["body"], rows_pct, 1)
+
+
+# ---- model-written script: guarded, capped at 90 s ----
+def _slides_for_llm():
+    return [
+        {"kind": "title", "title": "t", "body": "b", "chart": None, "speech": "x"},
+        {"kind": "point", "title": "خطر تركّز", "body": "حوالي 62% من «المبيعات» جاية من مجموعة واحدة", "meaning": "اعتماد كبير", "next": "نوّع", "chart": None, "speech": "y"},
+        {"kind": "closing", "title": "c", "body": "d", "chart": None, "speech": "z"},
+    ]
+
+
+def test_llm_script_accepts_grounded_lines():
+    out = sv.llm_script(_slides_for_llm(), lambda p: "أهلا بيك\n62% من فلوسك جاية من ناحية واحدة، دي مخاطرة\nاسأل التطبيق دلوقتي")
+    assert out and len(out) == 3
+
+
+@pytest.mark.parametrize("bad", [
+    "أهلا\n70% من فلوسك جاية من ناحية واحدة\nخلاص",           # invented number
+    "أهلا\nالمتوسط 62% من فلوسك\nخلاص",                          # jargon
+    "أهلا\nحوالي ستين في المية من فلوسك\nخلاص",                  # number in words, not checkable
+    "أهلا\n62% من فلوسك\n",                                       # wrong line count
+])
+def test_llm_script_rejects_bad_lines(bad):
+    assert sv.llm_script(_slides_for_llm(), lambda p: bad) is None
+
+
+def test_llm_script_failure_returns_none():
+    def boom(p):
+        raise RuntimeError("x")
+    assert sv.llm_script(_slides_for_llm(), boom) is None
+
+
+def test_fit_enforces_90s_cap_and_keeps_first_and_last():
+    durs = [10.0] * 12
+    keep = sv._fit(durs, 0, list(range(10, 0, -1)))
+    assert sum(durs[k] for k in keep) <= sv.MAX_SECONDS
+    assert 0 in keep and 11 in keep
+
+
+@pytest.mark.skipif(not shutil.which("ffmpeg"), reason="ffmpeg missing")
+def test_video_never_exceeds_cap_with_long_voice(monkeypatch):
+    df = _dated()
+    st = build_story(df, None)
+    def slow_tts(text, out):
+        import subprocess
+        subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-f", "lavfi", "-i", "anullsrc=r=24000:cl=mono", "-t", "40", "-c:a", "libmp3lame", out], check=True)
+    r = sv.make_story_video(df, st, None, tts=slow_tts)
+    assert r["ok"] and r["seconds"] <= sv.MAX_SECONDS

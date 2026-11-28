@@ -575,6 +575,73 @@ def default_tts(text: str, out: str) -> None:
     gTTS(text, lang="ar").save(out)
 
 
+# ---------- script written by the model, grounded only on the verified facts, guarded ----------
+MAX_SECONDS = 90.0
+_NUMWORDS = set(_ONES[2:]) | set(_TENS.values()) | set(_HUND.values()) | {"ألف", "آلاف", "ألفين", "مليون", "مليونين"}
+_JARGON = ("متوسط", "mean", "average", "median", "وسيط", "انحراف", "بسبب", "لأن", "مضمون الربح", "هتكسب")
+_DIG = str.maketrans("٠١٢٣٤٥٦٧٨٩", "0123456789")
+
+
+def _nums_in(t: str) -> List[str]:
+    return re.findall(r"\d[\d,]*(?:\.\d+)?", str(t).translate(_DIG))
+
+
+def _line_ok(line: str, facts: str, cap_words: int) -> bool:
+    """Every number must be one of the slide's verified numbers (or that number rounded); no new facts, no jargon."""
+    if not line or re.search(r"[A-Za-z]", line) or len(line.split()) > cap_words:
+        return False
+    if any(w in line for w in _JARGON) or any(tok.strip("،.؟!:") in _NUMWORDS for tok in line.split()):
+        return False
+    fv = [float(n.replace(",", "").rstrip(".")) for n in _nums_in(facts)]
+    for n in _nums_in(line):
+        n = n.replace(",", "").rstrip(".")
+        dec = len(n.split(".")[1]) if "." in n else 0
+        if not any(abs(float(n) - round(v, dec)) < 1e-9 for v in fv):
+            return False
+    return True
+
+
+def _facts_text(slide: Dict) -> str:
+    t = " ".join(str(slide.get(k, "")) for k in ("body", "meaning", "next"))
+    return re.sub(r"«[^»]*[A-Za-z][^»]*»", "المؤشر المعروض", t)  # Latin names are on screen, the voice should not spell them
+
+
+def llm_script(slides: List[Dict], llm_client: Callable[[str], str]) -> Optional[List[str]]:
+    """Ask the model for one spoken line per slide, from the verified facts only. Returns None unless every line passes the guard."""
+    try:
+        n = len(slides)
+        cap = max(14, int((MAX_SECONDS - n * 1.5 - 4) * 1.8 / n))
+        facts = [_facts_text(x) for x in slides]
+        prompt = ("إنت بتكتب سكريبت فيديو قصير بالعامية المصرية لصاحب بيزنس، بلغة بسيطة من غير أي مصطلحات إحصاء. "
+                  "اتكلم عن الفرصة أو الخطر والقرار اللي يتاخد. اعتمد بس على الحقائق اللي تحت: ممنوع تضيف رقم أو سبب أو وعد بربح مش مكتوب فيها. "
+                  "اكتب الأرقام بالأرقام زي ما هي، وما تكتبش أسماء أعمدة بالإنجليزي. "
+                  f"ارجع {n} سطر بالظبط، سطر لكل شريحة بالترتيب، بدون ترقيم، وكل سطر أقصاه {cap} كلمة.\n"
+                  + "\n".join(f"{i + 1}) {('افتتاحية قصيرة' if x['kind'] == 'title' else 'خاتمة قصيرة تدعو لسؤال التطبيق' if x['kind'] == 'closing' else facts[i])}"
+                                for i, x in enumerate(slides)))
+        lines = [ln.strip() for ln in str(llm_client(prompt)).splitlines() if ln.strip()]
+        lines = [re.sub(r"^\d+[).\-]\s*", "", ln) for ln in lines]
+        if len(lines) != n:
+            return None
+        for i, (ln, x) in enumerate(zip(lines, slides)):
+            if not _line_ok(ln, facts[i] if x["kind"] == "point" else "", cap):
+                return None
+        return lines
+    except Exception:  # noqa: BLE001
+        logger.warning("model script failed, using the templated one", exc_info=True)
+        return None
+
+
+def _fit(durs: List[float], keep_last: int, order: List[int], limit: float = MAX_SECONDS) -> List[int]:
+    """Indices of slides to keep so the total stays within limit: drop the lowest-priority slides first (never first or last)."""
+    keep = list(range(len(durs)))
+    for i in order:
+        if sum(durs[k] for k in keep) <= limit:
+            break
+        if i in keep and i not in (0, len(durs) - 1):
+            keep.remove(i)
+    return keep
+
+
 # ---------- video ----------
 def _probe_duration(ff: str, path: str) -> float:
     probe = shutil.which("ffprobe") or ff.replace("ffmpeg", "ffprobe")
@@ -587,7 +654,11 @@ def _silent_seconds(text: str) -> float:
     return max(4.0, min(14.0, 1.5 + 0.45 * len(text.split())))
 
 
-def make_story_video(df: pd.DataFrame, story: Dict, why: Optional[Dict] = None, tts: Optional[TTS] = None) -> Dict:
+_INSIGHT_TITLES = {"خطر تركّز", "فرصة تستاهل تتجرب", "فين الفلوس متركزة", "اتأكد قبل ما تقرر", "إنذار في الأرقام"}
+
+
+def make_story_video(df: pd.DataFrame, story: Dict, why: Optional[Dict] = None, tts: Optional[TTS] = None,
+                     llm_client: Optional[Callable[[str], str]] = None) -> Dict:
     """Return {"ok": True, "bytes": mp4, "slides": n} or {"ok": False, "error": reason}. Never raises."""
     try:
         slides = build_slides(df, story, why)
@@ -598,25 +669,41 @@ def make_story_video(df: pd.DataFrame, story: Dict, why: Optional[Dict] = None, 
             return {"ok": False, "error": "ffmpeg is not installed"}
         if not os.path.exists(FONT_PATH):
             return {"ok": False, "error": "font file is missing"}
+        script = "template"
+        if llm_client is not None and tts is not None:
+            lines = llm_script(slides, llm_client)
+            if lines:
+                for sl, ln in zip(slides, lines):
+                    sl["speech"] = speech_text(ln)
+                script = "model"
         with tempfile.TemporaryDirectory() as tmp:
-            segs = []
+            durs, mp3s = [], []
             for i, s in enumerate(slides):
-                png, mp3, seg = (os.path.join(tmp, f"s{i}.{e}") for e in ("png", "mp3", "mp4"))
-                render_slide(s, i, len(slides)).save(png)
+                mp3 = os.path.join(tmp, f"s{i}.mp3")
                 if tts is None:
-                    dur = _silent_seconds(s["speech"])
-                    ain = ["-f", "lavfi", "-i", "anullsrc=r=24000:cl=mono"]
+                    durs.append(_silent_seconds(s["speech"]))
                 else:
                     tts(s["speech"], mp3)
                     if not os.path.exists(mp3) or os.path.getsize(mp3) == 0:
                         raise VideoError("voice file is empty")
-                    dur = _probe_duration(ff, mp3) + 1.0
-                    ain = ["-i", mp3]
+                    durs.append(_probe_duration(ff, mp3) + 1.0)
+                mp3s.append(mp3)
+            # hard cap: drop story slides (insights last, then the later points) until the video fits
+            order = sorted(range(1, len(slides) - 1), key=lambda k: (slides[k]["title"] in _INSIGHT_TITLES, -k))
+            keep = _fit(durs, 0, order)
+            segs = []
+            for n_, i in enumerate(keep):
+                s = slides[i]
+                png, mp3, seg = os.path.join(tmp, f"s{i}.png"), mp3s[i], os.path.join(tmp, f"s{i}.mp4")
+                render_slide(s, n_, len(keep)).save(png)
+                dur = durs[i]
+                ain = ["-f", "lavfi", "-i", "anullsrc=r=24000:cl=mono"] if tts is None else ["-i", mp3]
                 fc = (f"[0:v]fps=15,fade=t=in:d=0.5,fade=t=out:st={dur - 0.5:.2f}:d=0.5[v];"
                       f"[1:a]adelay=500|500,apad,atrim=0:{dur:.2f},afade=t=out:st={dur - 0.4:.2f}:d=0.4[a]")
                 r = subprocess.run([ff, "-y", "-loglevel", "error", "-loop", "1", "-t", f"{dur:.2f}", "-i", png, *ain,
-                                    "-filter_complex", fc, "-map", "[v]", "-map", "[a]", "-c:v", "libx264", "-preset", "ultrafast", "-tune", "stillimage", "-crf", "26",
-                                    "-pix_fmt", "yuv420p", "-c:a", "aac", seg], capture_output=True, text=True, timeout=120)
+                                    "-filter_complex", fc, "-map", "[v]", "-map", "[a]", "-c:v", "libx264", "-preset", "ultrafast",
+                                    "-tune", "stillimage", "-crf", "26", "-pix_fmt", "yuv420p", "-c:a", "aac", seg],
+                                   capture_output=True, text=True, timeout=120)
                 if r.returncode != 0 or not os.path.exists(seg):
                     raise VideoError("ffmpeg failed on a slide: " + r.stderr[-200:])
                 segs.append(seg)
@@ -629,7 +716,7 @@ def make_story_video(df: pd.DataFrame, story: Dict, why: Optional[Dict] = None, 
             if r.returncode != 0 or not os.path.exists(out):
                 raise VideoError("ffmpeg concat failed: " + r.stderr[-200:])
             with open(out, "rb") as fh:
-                return {"ok": True, "bytes": fh.read(), "slides": len(slides)}
+                return {"ok": True, "bytes": fh.read(), "slides": len(keep), "seconds": round(sum(durs[k] for k in keep), 1), "script": script}
     except Exception as e:  # noqa: BLE001
         logger.warning("story video failed", exc_info=True)
         return {"ok": False, "error": str(e)[:200]}
