@@ -436,6 +436,13 @@ def test_llm_script_accepts_grounded_lines():
     "أهلا\n70% من فلوسك جاية من ناحية واحدة\nخلاص",           # invented number
     "أهلا\nالمتوسط 62% من فلوسك\nخلاص",                          # jargon
     "أهلا\nحوالي ستين في المية من فلوسك\nخلاص",                  # number in words, not checkable
+])
+def test_llm_script_bad_line_keeps_template_for_that_slide(bad):
+    out = sv.llm_script(_slides_for_llm(), lambda p: bad)
+    assert out[1] is None and out[0] and out[2]
+
+
+@pytest.mark.parametrize("bad", [
     "أهلا\n62% من فلوسك\n",                                       # wrong line count
 ])
 def test_llm_script_rejects_bad_lines(bad):

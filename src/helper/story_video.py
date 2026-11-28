@@ -607,7 +607,7 @@ def _facts_text(slide: Dict) -> str:
 
 
 def llm_script(slides: List[Dict], llm_client: Callable[[str], str]) -> Optional[List[str]]:
-    """Ask the model for one spoken line per slide, from the verified facts only. Returns None unless every line passes the guard."""
+    """Ask the model for one spoken line per slide, from the verified facts only. Lines that fail the guard come back as None (that slide keeps its templated voice); None if nothing usable."""
     try:
         n = len(slides)
         cap = max(14, int((MAX_SECONDS - n * 1.5 - 4) * 1.8 / n))
@@ -616,16 +616,20 @@ def llm_script(slides: List[Dict], llm_client: Callable[[str], str]) -> Optional
                   "اتكلم عن الفرصة أو الخطر والقرار اللي يتاخد. اعتمد بس على الحقائق اللي تحت: ممنوع تضيف رقم أو سبب أو وعد بربح مش مكتوب فيها. "
                   "اكتب الأرقام بالأرقام زي ما هي، وما تكتبش أسماء أعمدة بالإنجليزي. "
                   f"ارجع {n} سطر بالظبط، سطر لكل شريحة بالترتيب، بدون ترقيم، وكل سطر أقصاه {cap} كلمة.\n"
-                  + "\n".join(f"{i + 1}) {('افتتاحية قصيرة' if x['kind'] == 'title' else 'خاتمة قصيرة تدعو لسؤال التطبيق' if x['kind'] == 'closing' else facts[i])}"
+                  + "\n".join(f"{i + 1}) {('افتتاحية قصيرة' if x['kind'] == 'title' else 'خاتمة قصيرة تدعو صاحب البيزنس يسأل التطبيق السؤال المكتوب على الشاشة (ممنوع تطلب منه يتواصل مع حد)' if x['kind'] == 'closing' else facts[i])}"
                                 for i, x in enumerate(slides)))
         lines = [ln.strip() for ln in str(llm_client(prompt)).splitlines() if ln.strip()]
         lines = [re.sub(r"^\d+[).\-]\s*", "", ln) for ln in lines]
         if len(lines) != n:
+            logger.warning("model script rejected: %d lines for %d slides", len(lines), n)
             return None
+        out: List[Optional[str]] = []
         for i, (ln, x) in enumerate(zip(lines, slides)):
-            if not _line_ok(ln, facts[i] if x["kind"] == "point" else "", cap):
-                return None
-        return lines
+            ok = _line_ok(ln, facts[i] if x["kind"] == "point" else "", cap)
+            if not ok:
+                logger.warning("model line %d rejected by the guard, that slide keeps the templated voice", i)
+            out.append(ln if ok else None)
+        return out if any(out) else None
     except Exception:  # noqa: BLE001
         logger.warning("model script failed, using the templated one", exc_info=True)
         return None
@@ -673,9 +677,12 @@ def make_story_video(df: pd.DataFrame, story: Dict, why: Optional[Dict] = None, 
         if llm_client is not None and tts is not None:
             lines = llm_script(slides, llm_client)
             if lines:
+                used = 0
                 for sl, ln in zip(slides, lines):
-                    sl["speech"] = speech_text(ln)
-                script = "model"
+                    if ln:
+                        sl["speech"] = speech_text(ln)
+                        used += 1
+                script = f"model ({used}/{len(slides)} slides)"
         with tempfile.TemporaryDirectory() as tmp:
             durs, mp3s = [], []
             for i, s in enumerate(slides):
@@ -715,6 +722,7 @@ def make_story_video(df: pd.DataFrame, story: Dict, why: Optional[Dict] = None, 
                                 "-movflags", "+faststart", out], capture_output=True, text=True, timeout=120)
             if r.returncode != 0 or not os.path.exists(out):
                 raise VideoError("ffmpeg concat failed: " + r.stderr[-200:])
+            logger.warning("story video: script=%s slides=%d seconds=%.1f", script, len(keep), sum(durs[k] for k in keep))
             with open(out, "rb") as fh:
                 return {"ok": True, "bytes": fh.read(), "slides": len(keep), "seconds": round(sum(durs[k] for k in keep), 1), "script": script}
     except Exception as e:  # noqa: BLE001
