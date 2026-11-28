@@ -1,5 +1,6 @@
 """Auto-Briefing generator — يولد ملخص عربي تلقائي بعد رفع البيانات."""
 import logging
+import re
 from typing import Optional, Callable
 
 import numpy as np
@@ -97,6 +98,27 @@ def _template(df: pd.DataFrame, num: pd.DataFrame, chg: dict) -> str:
     return " ".join(out)
 
 
+def _numbers_in(text: str) -> set:
+    """Normalized numbers in text (no commas, no %, Arabic-Indic digits as ASCII). Never raises."""
+    try:
+        t = str(text).translate(str.maketrans("٠١٢٣٤٥٦٧٨٩٫٬", "0123456789.,"))
+        out = set()
+        for m in re.findall(r"\d[\d,]*(?:\.\d+)?", t):
+            m = m.replace(",", "").rstrip(".")
+            out.add(m.rstrip("0").rstrip(".") if "." in m else m)
+        return out
+    except Exception:
+        return set()
+
+
+def _numbers_match(llm_text: str, allowed_text: str) -> bool:
+    """True if every number in llm_text exists in allowed_text. No numbers in llm_text means True."""
+    try:
+        return _numbers_in(llm_text) <= _numbers_in(allowed_text)
+    except Exception:
+        return False
+
+
 def generate_briefing(
     df: pd.DataFrame,
     llm_client: Optional[LLMClient] = None,
@@ -117,6 +139,8 @@ def generate_briefing(
             try:
                 reply = llm_client("أعد صياغة هذا الملخص بالعربية في 4-5 جمل وبحد أقصى 150 كلمة دون تغيير أي رقم:\n" + text)
                 if isinstance(reply, str) and reply.strip():
+                    if not _numbers_match(reply, text):
+                        return text
                     return reply.strip()
             except Exception:
                 logger.warning("LLM briefing failed, using the template", exc_info=True)

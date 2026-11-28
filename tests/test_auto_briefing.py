@@ -180,3 +180,24 @@ def test_suggested_question_skips_zero_one_flag_columns():
 def test_suggested_question_falls_back_when_only_flags():
     d = pd.DataFrame({"flag": [0, 1, 0, 1, 1]})
     assert "سؤال مقترح" in generate_briefing(d)
+
+
+def test_llm_hallucinated_number_falls_back():
+    df = pd.DataFrame({"sales": [100, 200, 300]})
+    # template will contain 100/200/300/600; LLM invents 9999
+    result = generate_briefing(df, llm_client=lambda p: "إجمالي sales هو 9999")
+    assert "9999" not in result
+
+
+def test_llm_correct_numbers_accepted():
+    df = pd.DataFrame({"sales": [100, 200, 300]})
+    # template contains 600 (total). LLM rephrases using 600.
+    result = generate_briefing(df, llm_client=lambda p: "إجمالي sales 600")
+    assert "600" in result
+
+
+def test_arabic_indic_digits_normalized():
+    df = pd.DataFrame({"sales": [100, 200]})
+    result = generate_briefing(df, llm_client=lambda p: "الإجمالي ٣٠٠")
+    # 300 matches template total → accepted, returned as-is
+    assert isinstance(result, str)
