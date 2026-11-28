@@ -4,6 +4,7 @@ import pandas as pd
 import matplotlib.pyplot as plt 
 import seaborn as sns 
 import io
+import html
 import os
 import warnings
 import numpy as np
@@ -23,6 +24,7 @@ from app.data.sql import ReadOnlyDB, SQLConnectionError
 from app.security.sql_guard import SQLNotAllowed
 from helper.config import get_settings
 from helper.auto_briefing import generate_briefing
+from helper.suggested_questions import suggest_questions
 from PIL import Image
         
 # Ignore all warnings
@@ -102,16 +104,48 @@ def _cached_briefing(data):
     return generate_briefing(data, llm_client=_fn)
 
 
-with st.expander("📋 ملخص سريع", expanded=False):
+@st.cache_data(show_spinner=False)
+def _cached_questions(key, _df):
     try:
-        st.markdown(_cached_briefing(df))
+        _c = get_client()
+        _fn = (lambda p: _c.generate(p, max_output_tokens=300).text) if _c.available else None
     except Exception:
-        st.caption("تعذر إنشاء الملخص السريع.")
+        _fn = None
+    return suggest_questions(_df, llm_client=_fn)
+
+
+# Cairo (Google Fonts) for the Arabic blocks only. If the font cannot load, the browser falls back to the default font.
+_AR_CSS = """<style>
+@import url('https://fonts.googleapis.com/css2?family=Cairo:wght@400;600&display=swap');
+div[data-testid="stVerticalBlock"]:has(> div[data-testid="element-container"] .ar-marker),
+div[data-testid="stVerticalBlock"]:has(> div[data-testid="element-container"] .ar-marker) button p,
+.ar-brief { font-family: 'Cairo', 'Source Sans Pro', sans-serif; }
+.ar-brief { direction: rtl; text-align: right; }
+div[data-testid="stVerticalBlock"]:has(> div[data-testid="element-container"] .ar-marker) button { width: 100%; min-height: 4.5rem; direction: rtl; }
+</style>"""
+
+
+def _sq_emoji(q):  # generic emoji by question type, used for the button label only
+    return "🧮" if "إجمالي" in q else "📊" if "متوسط" in q else "📈" if "تغير" in q else "💡"
+
 
 
 if choice== summary_stat:
     
     st.image('https://www.datasciencedegreeprograms.net/wp-content/uploads/2021/08/shutterstock_1642441465-2048x1225.jpg')
+    # Cairo (Google Fonts) for the Arabic blocks only. If the font cannot load, the browser falls back to the default font.
+    st.markdown("""<style>
+@import url('https://fonts.googleapis.com/css2?family=Cairo:wght@400;600&display=swap');
+div[data-testid="stVerticalBlock"]:has(> div[data-testid="element-container"] .ar-marker),
+div[data-testid="stVerticalBlock"]:has(> div[data-testid="element-container"] .ar-marker) button p,
+.ar-brief { font-family: 'Cairo', 'Source Sans Pro', sans-serif; }
+.ar-brief { direction: rtl; text-align: right; }
+</style>""", unsafe_allow_html=True)
+    with st.expander("📋 ملخص سريع", expanded=False):
+        try:
+            st.markdown(f'<div class="ar-brief">{html.escape(_cached_briefing(df))}</div>', unsafe_allow_html=True)
+        except Exception:
+            st.caption("تعذر إنشاء الملخص السريع.")
     st.header("1-Sample Of Data")
    
     st.dataframe(df.sample())
@@ -343,17 +377,31 @@ if choice == chat_page:
     if st.session_state.get("chat_sig") != _sig:  # new dataset: start a fresh conversation
         st.session_state["chat_sig"], st.session_state["chat"] = _sig, []
     chat = st.session_state["chat"]
-    examples = []
-    _num_cols = [c for c in df.columns if pd.api.types.is_numeric_dtype(df[c]) and df[c].nunique() > 5]
-    _cat_cols = [c for c in df.columns if df[c].dtype == object and 2 <= df[c].nunique() <= 12]
-    if _num_cols and _cat_cols:
-        examples = [f"Average {_num_cols[0]} by {_cat_cols[0]}", f"Top 3 {_cat_cols[0]} by {_num_cols[0]}", "What stands out?", "Show missing values"]
-    if not chat and examples:
-        st.write("Try one of these:")
-        _cols = st.columns(len(examples))
-        for _i, _ex in enumerate(examples):
-            if _cols[_i].button(_ex, key=f"ex{_i}"):
-                st.session_state["chat_pending"] = _ex
+    if not chat:  # empty chat: suggest questions built from the column names only
+        _sq_key = (
+            str(df.shape) + "_" +
+            "_".join(map(str, df.columns.tolist())) + "_" +
+            "_".join(str(d) for d in df.dtypes.tolist())
+        )
+        try:
+            _sq = _cached_questions(_sq_key, df)
+        except Exception:
+            _sq = []
+        if _sq:
+            st.markdown(_AR_CSS, unsafe_allow_html=True)
+            with st.container():
+                st.markdown('<span class="ar-marker"></span><div class="ar-brief">💡 جرّب تسأل:</div>', unsafe_allow_html=True)
+                st.caption("اضغط على سؤال ليبدأ المحادثة")
+                for _i in range(0, len(_sq), 3):  # 3 per row; a short last row is centered with empty spacer columns
+                    _row = _sq[_i:_i + 3]
+                    _w = {1: [1, 1, 1], 2: [1, 2, 2, 1], 3: [1, 1, 1]}[len(_row)]
+                    _cols = st.columns(_w)
+                    for _col, _q in zip(_cols[1:1 + len(_row)] if len(_row) < 3 else _cols, _row):
+                        if _col.button(f"{_sq_emoji(_q)} {_q}", key=f"sq_{hash(_q)}", use_container_width=True):
+                            st.session_state["chat_pending"] = _q  # clean question text, no emoji; consumed by the chat_pending logic below
+                            st.rerun()
+            if not _client.available:
+                st.caption("ℹ️ الأسئلة بالعربي تحتاج مفتاح Gemini.")
     for _m in chat:
         with st.chat_message(_m["role"]):
             st.write(_m["text"])
