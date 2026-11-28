@@ -83,11 +83,11 @@ def corrplot(data):
     plt.close(fig)
 
 def num(data):
-    num_feature=[i for  i in data.columns  if data[i].dtype !='object']
+    num_feature=[i for  i in data.columns  if data[i].dtype !='object' and not pd.api.types.is_datetime64_any_dtype(data[i])]  # dates behave like text lists did before the loader parsed them
     return num_feature
 
 def cat(data):
-    cat_feature=[i for  i in data.columns  if data[i].dtype =='object']
+    cat_feature=[i for  i in data.columns  if data[i].dtype =='object' or pd.api.types.is_datetime64_any_dtype(data[i])]
     return cat_feature
 
 def eda_target(df,target):

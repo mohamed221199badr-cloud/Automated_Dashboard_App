@@ -1,6 +1,8 @@
 """Turn an uploaded file (or the bundled sample) into a pandas DataFrame."""
 import json
 import os
+import re
+import warnings
 import sqlite3
 import tempfile
 
@@ -54,6 +56,51 @@ def _read_sqlite(raw: bytes) -> pd.DataFrame:
         os.remove(path)
 
 
+_DATE_WORDS = {"date", "time", "day", "month", "year", "timestamp", "datetime", "dt", "تاريخ", "وقت", "يوم", "شهر", "سنة", "سنه"}
+
+
+def _name_looks_like_date(name) -> bool:
+    spaced = re.sub(r"([a-z])([A-Z])", r"\1 \2", str(name))  # OrderDate -> Order Date
+    tokens = [t for t in re.split(r"[^\w]+|_", spaced.lower()) if t]
+    return any(t in _DATE_WORDS for t in tokens)
+
+
+def parse_date_columns(df: pd.DataFrame, min_ok: float = 0.95) -> pd.DataFrame:
+    """Convert text columns to datetime only when the NAME looks like a date and nearly all values parse.
+
+    Numeric/ID-like columns and pure-digit strings are never converted. Never raises: a failing column is left as is.
+    """
+    try:
+        out = df.copy()
+    except Exception:
+        return df
+    for c in list(out.columns):
+        try:
+            col = out[c]
+            if not isinstance(col, pd.Series) or not (pd.api.types.is_object_dtype(col) or pd.api.types.is_string_dtype(col)):
+                continue
+            if not _name_looks_like_date(c):
+                continue
+            vals = col.dropna().astype(str).str.strip()
+            vals = vals[vals != ""]
+            if len(vals) < 2 or vals.str.fullmatch(r"[+-]?\d+(\.\d+)?").any():
+                continue  # too little data, or plain numbers/years/IDs
+            if not vals.str.contains(r"[-/.: ]").all():
+                continue
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                parsed = pd.to_datetime(vals, errors="coerce")
+            if parsed.notna().mean() < min_ok:
+                continue
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                full = pd.to_datetime(col.astype("string").str.strip(), errors="coerce")
+            out[c] = full
+        except Exception:
+            continue
+    return out
+
+
 def load_upload(upload, max_mb: float = 200) -> pd.DataFrame:
     """Validate and parse a Streamlit-like upload (needs .name and .read()/.getvalue())."""
     raw = _bytes(upload)
@@ -80,4 +127,4 @@ def load_upload(upload, max_mb: float = 200) -> pd.DataFrame:
         raise UploadError(f"Could not read the file as .{ext}: {e}")
     if df.empty or df.shape[1] == 0:
         raise UploadError("The file has no data rows.")
-    return df
+    return parse_date_columns(df)
