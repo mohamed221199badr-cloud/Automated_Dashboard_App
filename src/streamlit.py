@@ -25,6 +25,7 @@ from app.security.sql_guard import SQLNotAllowed
 from helper.config import get_settings
 from helper.auto_briefing import generate_briefing
 from helper.suggested_questions import suggest_questions
+from helper.explain_change import explain_change
 from PIL import Image
         
 # Ignore all warnings
@@ -146,6 +147,22 @@ div[data-testid="stVerticalBlock"]:has(> div[data-testid="element-container"] .a
             st.markdown(f'<div class="ar-brief">{html.escape(_cached_briefing(df))}</div>', unsafe_allow_html=True)
         except Exception:
             st.caption("تعذر إنشاء الملخص السريع.")
+    st.markdown("### 🔍 ليه؟")
+    _num_cols = df.select_dtypes(include='number').columns.tolist()
+    _cat_cols = [c for c in df.select_dtypes(include=['object','category']).columns if 2 <= df[c].nunique() <= 50]
+    if _num_cols and _cat_cols:
+        _m = st.selectbox("المؤشر", _num_cols, key="why_metric")
+        _d = st.selectbox("التصنيف", _cat_cols, key="why_dim")
+        if st.button("اشرح التغيير", key="why_btn"):
+            _res = explain_change(df, _m, _d, n=3)
+            if _res:
+                for _r in _res:
+                    _sign = "▲" if _r["delta"] > 0 else "▼"
+                    st.write(f"{_sign} {_r['category']}: {_r['delta']:+.2f} ({_r['pct']:+.1f}%)")
+            else:
+                st.info("مش قادر أحسب التغيير. جرّب عمود تاني.")
+    else:
+        st.caption("لازم عمود رقمي + عمود تصنيفي.")
     st.header("1-Sample Of Data")
    
     st.dataframe(df.sample())
