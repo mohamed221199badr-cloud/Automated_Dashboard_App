@@ -27,6 +27,7 @@ from helper.auto_briefing import generate_briefing
 from helper.suggested_questions import suggest_questions
 from helper.explain_change import explain_change
 from helper.data_story import build_story
+from helper.story_video import make_story_video, default_tts
 from PIL import Image
         
 # Ignore all warnings
@@ -213,12 +214,25 @@ div[data-testid="stVerticalBlock"]:has(> div[data-testid="element-container"] .a
                 _fn = (lambda p: _c.generate(p, max_output_tokens=500).text) if _c.available else None
             except Exception:
                 _fn = None
-            st.session_state["story"] = {"sig": (df.shape, tuple(map(str, df.columns))), "res": build_story(df, _swhy, llm_client=_fn)}
+            st.session_state["story"] = {"sig": (df.shape, tuple(map(str, df.columns))), "why": _swhy, "res": build_story(df, _swhy, llm_client=_fn)}
         _st = st.session_state.get("story")
         if _st and _st["sig"] == (df.shape, tuple(map(str, df.columns))):
             if _st["res"]["text"]:
                 st.text_area("النص (انسخه)", _st["res"]["text"], height=300, key="story_text_%d" % hash(_st["res"]["text"]))
                 st.caption("الأرقام محسوبة بالكود. " + ("اتعاد صياغتها بالذكاء الاصطناعي مع التأكد إن الأرقام ما اتغيرتش." if _st["res"]["reworded"] else "النص ده من قالب ثابت."))
+                _vkey = (_st["sig"], _st["res"]["text"])
+                if st.button("🎥 اعمل فيديو", key="story_video_btn"):
+                    with st.spinner("بجهّز الفيديو... ممكن ياخد وقت"):
+                        st.session_state["story_video"] = {"key": _vkey, "res": make_story_video(df, _st["res"], _st.get("why"), tts=default_tts)}
+                st.caption("الصوت بيتعمل بخدمة خارجية مجانية (نص القصة بيتبعت لها).")
+                _sv = st.session_state.get("story_video")
+                if _sv and _sv["key"] == _vkey:
+                    if _sv["res"].get("ok"):
+                        st.video(_sv["res"]["bytes"])
+                        st.download_button("حمّل الفيديو", _sv["res"]["bytes"], file_name="data_story.mp4", mime="video/mp4", key="story_video_dl")
+                        st.caption("الأرقام في الفيديو هي نفس أرقام النص فوق." + (""))
+                    else:
+                        st.info("مقدرتش أعمل الفيديو دلوقتي (ffmpeg أو الخط أو خدمة الصوت مش متاحة). والقصة النصية فوق شغالة.")
             else:
                 st.info("مفيش بيانات رقمية كفاية أعمل منها قصة.")
     st.header("1-Sample Of Data")

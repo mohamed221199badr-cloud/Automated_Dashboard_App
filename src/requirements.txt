@@ -13,3 +13,7 @@ scipy
 sqlalchemy>=2.0
 sqlglot
 langgraph>=1.0,<2
+edge-tts
+gTTS
+arabic-reshaper
+python-bidi

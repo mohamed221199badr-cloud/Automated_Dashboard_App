@@ -1,0 +1,1 @@
+Cairo variable font, Copyright The Cairo Project Authors (https://github.com/Gue3bara/Cairo), SIL Open Font License 1.1 (https://openfontlicense.org). Bundled for the story video slides.
