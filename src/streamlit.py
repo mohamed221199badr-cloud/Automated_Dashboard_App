@@ -9,7 +9,7 @@ import os
 import warnings
 import numpy as np
 from pandas.plotting import scatter_matrix
-from helper import *
+from helper import analysis_button, cat, drawpivot, eda_target, feature_insight, group, load_data, num
 from controllers import DataController ,ProjectController
 from app.data.profile import profile_dataframe
 from app.analysis.eda import run_eda
@@ -30,8 +30,9 @@ from helper.data_story import build_story
 from helper.story_video import make_story_video, default_tts
 from PIL import Image
         
-# Ignore all warnings
-warnings.filterwarnings("ignore")
+# Ignore only deprecation and future warnings
+warnings.filterwarnings("ignore", category=DeprecationWarning)
+warnings.filterwarnings("ignore", category=FutureWarning)
 
 
 
