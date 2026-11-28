@@ -90,7 +90,11 @@ def test_never_raises_on_messy_frames():
 def test_change_pct_omitted_without_date_column():
     df = pd.DataFrame({"tenure": [1, 2, 3]})
     result = generate_briefing(df)
-    assert "%" not in result or "تغير" not in result
+    import re
+    assert "تغير" not in result
+    assert not re.search(r"[+-]\d+(?:\.\d+)?%", result), (
+        f"Found a signed change percent in no-date briefing: {result}"
+    )
 
 
 def test_change_pct_computed_with_date_column():
