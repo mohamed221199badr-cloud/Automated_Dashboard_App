@@ -23,8 +23,15 @@ def _schema(df: pd.DataFrame):
     return nums, cats, dates
 
 
+def _is_measure(s: pd.Series) -> bool:
+    """A real measure: more than 2 distinct values and not a row counter / ID. 0/1 flags are not business totals."""
+    v = s.dropna()
+    return v.nunique() > 2 and not (pd.api.types.is_integer_dtype(s) and v.nunique() == len(v))
+
+
 def _template(df: pd.DataFrame, n: int) -> List[str]:
     nums, cats, dates = _schema(df)
+    nums = [c for c in nums if _is_measure(df[c])] + [c for c in nums if not _is_measure(df[c])]  # measures first, stable
     qs = []
     for c in nums:
         qs.append(f"ما هو إجمالي {c}؟")

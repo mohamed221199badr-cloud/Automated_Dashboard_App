@@ -26,8 +26,8 @@ logger = logging.getLogger(__name__)
 W, H, S = 1280, 720, 2  # video size, drawing is done at S times and scaled down
 FONT_PATH = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "assets", "fonts", "Cairo.ttf")
 VOICES = ("ar-EG-ShakirNeural", "ar-EG-SalmaNeural")
-RATE = "-6%"
-PITCH = "-2Hz"
+RATE = "-10%"
+PITCH = "+0Hz"  # the owner preferred the earlier voice settings
 BG1, BG2, CARD = (11, 18, 38), (23, 37, 84), (30, 41, 80)
 FG, ACC, ACC2, MUT, UP, DOWN = (241, 245, 249), (56, 189, 248), (167, 139, 250), (148, 163, 184), (52, 211, 153), (248, 113, 113)
 
@@ -112,15 +112,19 @@ def say(x, pct: bool = False) -> str:
 
 class _Names:
     """Latin column names sound odd in an Arabic voice, so the voice says 'the first indicator' while the screen shows the name."""
-    def __init__(self):
+    def __init__(self, columns=None):
         self.seen = []
+        self.order = [str(c) for c in (list(columns) if columns is not None else [])]  # ordinals follow column order, so a name is the same on every slide
 
     def col(self, name: str) -> str:
         if re.search(r"[\u0600-\u06FF]", name):
             return name
-        if name not in self.seen:
-            self.seen.append(name)
-        i = self.seen.index(name)
+        if name in self.order:
+            i = [c for c in self.order if not re.search(r"[\u0600-\u06FF]", c)].index(name)
+        else:
+            if name not in self.seen:
+                self.seen.append(name)
+            i = self.seen.index(name)
         return "المؤشر " + (_ORD[i] if i < 3 else "ده")
 
     @staticmethod
@@ -168,7 +172,10 @@ def _script(i: int, p: str, nm: "_Names", d: pd.DataFrame) -> Dict:
                        else "الفئة دي أكتر واحدة بتحرك الرقم، فهي أول مكان تدور فيه.")
             nxt = "قارنها بالباقي وشوف إيه اللي مختلف فيها."
             dirw = "زيادة" if _num(dl) > 0 else "نقص"
-            return {"meaning": meaning, "next": nxt,
+            body = (f"أكبر فرق في «{mm}» جه من «{cat}»: {'زيادة' if _num(dl) > 0 else 'نقص'} {abs(_num(dl)):,.2f} لما قارنا النص التاني من الداتا بالنص الأول. "
+                    "مفيش تواريخ، فده مجرد مؤشر." if halves else
+                    f"«{mm}» اتغيّر بين أول الفترة وآخرها، وأكبر مساهم في التغيير كان «{cat}»: {'زيادة' if _num(dl) > 0 else 'نقص'} {abs(_num(dl)):,.2f}.")
+            return {"body": body, "meaning": meaning, "next": nxt,
                     "speech": f"لو عايز تعرف ليه {nm.col(mm)} اتغيّر. أكبر تأثير كان من {nm.cat(cat)}، {dirw} {say(dl.lstrip('+-'))}. "
                               + meaning + " " + nxt}
     if "فيه قيمة تستاهل" in p:
@@ -180,10 +187,10 @@ def _script(i: int, p: str, nm: "_Names", d: pd.DataFrame) -> Dict:
                     "speech": f"فيه قيمة غريبة في {nm.col(a.group(1))}، في الصف رقم {say(a.group(2))}، وقيمتها {say(a.group(3))}. " + meaning + " " + nxt}
     t = re.search(r"«(.+?)» مجموعه ([+-]?[\d,.]+) ومتوسطه ([+-]?[\d,.]+)", p)
     if t:
-        meaning = "المتوسط بيديك الحجم المعتاد للقيمة دي."
-        nxt = "قارن أي رقم جديد بالمتوسط عشان تعرف لو بقى أعلى أو أقل من العادي."
-        return {"meaning": meaning, "next": nxt,
-                "speech": f"{nm.col(t.group(1))} مجموعه {say(t.group(2))}، ومتوسطه {say(t.group(3))}. " + meaning + " " + nxt}
+        meaning = "ده الرقم الكلي اللي بتحاسب عليه، يعني الحجم الحقيقي للشغل."
+        nxt = "القرار: قارن الرقم ده بالفترة اللي فاتت أو بهدفك، عشان تعرف ماشي كويس ولا محتاج تتحرك."
+        return {"body": f"إجمالي «{t.group(1)}» في الداتا كلها: {t.group(2)}.", "meaning": meaning, "next": nxt,
+                "speech": f"إجمالي {nm.col(t.group(1))} في الداتا كلها {say(t.group(2))}. " + meaning + " " + nxt}
     return {"meaning": "", "next": "", "speech": speech_text(p)}
 
 
@@ -220,34 +227,44 @@ def business_insights(d: pd.DataFrame, why: Optional[Dict], nm: "_Names", limit:
         x = num[m]
         if x.notna().sum() < 20:
             return []
-        if g is not None and (x.dropna() >= 0).all() and x.sum() > 0:
-            tot = d.assign(_v=x).groupby(g, dropna=True)["_v"].sum().sort_values(ascending=False)
+        pairs = [(m, g)] if g is not None else []
+        cands = [c for c in num.columns if c != m and num[c].notna().sum() >= 20 and num[c].dropna().nunique() > 2
+                 and not (pd.api.types.is_integer_dtype(num[c]) and num[c].dropna().nunique() == num[c].notna().sum())][:2]
+        gcands = [c for c in d.columns if not pd.api.types.is_numeric_dtype(d[c]) and not pd.api.types.is_datetime64_any_dtype(d[c])
+                  and 2 <= d[c].nunique() <= 12][:6]
+        pairs += [(mm, gg) for mm in [m] + cands for gg in gcands if (mm, gg) != (m, g) and gg != mm]
+        for m_, g_ in pairs:
+            x_ = num[m_]
+            mn_ = nm.col(str(m_))
+            if x_.notna().sum() < 20 or not (x_.dropna() >= 0).all() or x_.sum() <= 0:
+                continue
+            tot = d.assign(_v=x_).groupby(g_, dropna=True)["_v"].sum().sort_values(ascending=False)
             k = len(tot)
-            if k >= 3 and tot.sum() > 0 and abs(tot.sum() - x.sum()) <= 1e-9 * max(1.0, abs(x.sum())):  # groups must cover every row
+            if k >= 2 and tot.sum() > 0 and abs(tot.sum() - x_.sum()) <= 1e-9 * max(1.0, abs(x_.sum())):  # groups must cover every row
                 sh = tot / tot.sum() * 100
                 top, v = str(sh.index[0]), float(sh.iloc[0])
                 if v >= 1.5 * 100 / k:
                     out.append({"score": v / (100 / k), "title": "خطر تركّز",
-                                "body": f"«{top}» لوحدها بتمثل {v:.1f}% من إجمالي «{m}»، من بين {k} فئات في «{g}» (كل الصفوف داخلة في الحساب).",
-                                "chart": {"type": "bars", "title": f"نصيب كل فئة من إجمالي {m} %", "kind": "pct",
+                                "body": f"«{top}» لوحدها بتمثل {v:.1f}% من إجمالي «{m_}»، من بين {k} {'فئتين' if k == 2 else 'فئات'} في «{g_}» (كل الصفوف داخلة في الحساب).",
+                                "chart": {"type": "bars", "title": f"نصيب كل فئة من إجمالي {m_} %", "kind": "pct",
                                           "items": [(str(i), float(t)) for i, t in sh.head(4).items()]},
                                 "meaning": "ده خطر وفرصة: لو الفئة دي اتأثرت الإجمالي هيتأثر جامد، ولو حميتها تحمي الجزء الأكبر من الرقم.",
                                 "next": "القرار: احمي الفئة دي، وجرّب مجهود صغير على الفئات التانية وقيّس النتيجة.",
-                                "speech": f"فئة واحدة بس، {nm.cat(top)}، بتمثل {say(v, True)} من إجمالي {mn}. من بين {say(k)} فئات. "
+                                "speech": f"فئة واحدة بس، {nm.cat(top)}، بتمثل {say(v, True)} من إجمالي {mn_}. من بين {'فئتين بس' if k == 2 else say(k) + ' فئات'}. "
                                           "ده خطر لو الفئة دي اتأثرت، وفي نفس الوقت فرصة لو حميتها. القرار: احمي الفئة دي، وجرّب مجهود صغير على الفئات التانية وشوف النتيجة."})
-            mean = d.assign(_v=x).groupby(g, dropna=True)["_v"].agg(["mean", "count"])
+            mean = d.assign(_v=x_).groupby(g_, dropna=True)["_v"].agg(["mean", "count"])
             mean = mean[mean["count"] >= 3].dropna().sort_values("mean", ascending=False)
             if len(mean) >= 2 and mean["mean"].iloc[-1] > 0:
                 hi, lo = float(mean["mean"].iloc[0]), float(mean["mean"].iloc[-1])
                 gap = (hi - lo) / lo * 100
                 if gap >= 15:
                     out.append({"score": min(gap / 30, 3.0), "title": "فرصة تستاهل تتجرب",
-                                "body": f"متوسط «{m}» في «{mean.index[0]}» هو {hi:,.1f}، وفي «{mean.index[-1]}» هو {lo:,.1f}. المتوسط الأعلى أكبر من الأقل بنسبة {gap:.1f}% (الفئات اللي فيها 3 صفوف على الأقل).",
-                                "chart": {"type": "bars", "title": f"متوسط {m} لكل فئة", "kind": "abs",
+                                "body": f"كل سجل في «{mean.index[0]}» بيجيب «{m_}» حوالي {hi:,.1f}، وفي «{mean.index[-1]}» حوالي {lo:,.1f}. يعني «{mean.index[0]}» بتجيب أكتر بنسبة {gap:.1f}% (الفئات اللي فيها 3 سجلات على الأقل).",
+                                "chart": {"type": "bars", "title": f"{m_} في السجل الواحد لكل فئة", "kind": "abs",
                                           "items": [(str(i), float(v)) for i, v in mean["mean"].head(4).items()]},
                                 "meaning": "فيه فرق كبير بين الفئات. لو قرّبت الأضعف من الأعلى ممكن النتايج تتحسن، وده مش مضمون، تستاهل تتجرب.",
                                 "next": "القرار: جرّب على فئة ضعيفة نفس اللي بيشتغل في الأعلى، وقارن النتيجة. الداتا مش بتقول سبب الفرق.",
-                                "speech": f"متوسط {mn} في أعلى فئة {say(hi)}، وفي أقل فئة {say(lo)}. يعني الأعلى أكبر من الأقل بنسبة {say(gap, True)}. "
+                                "speech": f"كل سجل في أعلى فئة بيجيب {mn_} حوالي {say(hi)}، وفي أقل فئة حوالي {say(lo)}. يعني الأعلى بتجيب أكتر بنسبة {say(gap, True)}. "
                                           "لو قرّبت الأضعف من الأعلى ممكن النتايج تتحسن، ده مش مضمون وتستاهل تتجرب. القرار: جرّب على فئة ضعيفة نفس اللي بيشتغل في الأعلى وقارن النتيجة. والداتا مش بتقول سبب الفرق."})
         xs = x.dropna()
         if len(xs) >= 20 and (xs >= 0).all() and xs.sum() > 0:
@@ -255,7 +272,7 @@ def business_insights(d: pd.DataFrame, why: Optional[Dict], nm: "_Names", limit:
             share = float(xs.sort_values(ascending=False).head(n_top).sum() / xs.sum() * 100)
             if share >= 50:
                 out.append({"score": share / 40, "title": "فين الفلوس متركزة",
-                            "body": f"أعلى 20% من الصفوف اللي ليها قيمة ({n_top:,} صف) بتجيب {share:.1f}% من إجمالي «{m}».",
+                            "body": f"أعلى 20% من السجلات اللي ليها قيمة ({n_top:,} سجل) بتجيب {share:.1f}% من إجمالي «{m}».",
                             "chart": {"type": "stat", "big": f"{share:.0f}%"},
                             "meaning": "الفلوس متركزة في عدد قليل من الصفوف، يعني حمايتهم أهم من أي حاجة تانية.",
                             "next": "القرار: اعرف مين الصفوف دي واحميها، وجرّب تعمل منها أكتر.",
@@ -301,7 +318,13 @@ def business_insights(d: pd.DataFrame, why: Optional[Dict], nm: "_Names", limit:
         logger.warning("insights failed", exc_info=True)
         return []
     out.sort(key=lambda i: -i["score"])
-    return [{k: v for k, v in i.items() if k != "score"} for i in out[:limit]]
+    picked, seen = [], set()
+    for i in out:  # one finding per kind first, so two slides are never the same story twice
+        if i["title"] not in seen:
+            picked.append(i)
+            seen.add(i["title"])
+    picked += [i for i in out if i not in picked]
+    return [{k: v for k, v in i.items() if k != "score"} for i in picked[:limit]]
 
 
 # ---------- slide specs (no drawing, easy to test) ----------
@@ -322,7 +345,7 @@ def build_slides(df: pd.DataFrame, story: Dict, why: Optional[Dict] = None) -> L
     top = _top_kpis(num, _changes(d, num))
     date = _date_col(d)
     slides = [{"kind": "title", "title": story.get("title", ""), "body": story.get("opening", ""), "chart": None}]
-    nm = _Names()
+    nm = _Names(d.columns)
     for ins in business_insights(d, why, nm, limit=2):  # the finding the owner probably missed leads
         slides.append({"kind": "point", **ins})
     for i, p in enumerate(story["points"], 1):
@@ -347,12 +370,12 @@ def build_slides(df: pd.DataFrame, story: Dict, why: Optional[Dict] = None) -> L
             if m:
                 chart = {"type": "stat", "big": m.group(0)}
         sc = _script(i, p, nm, d)
-        slides.append({"kind": "point", "title": f"النقطة {i}", "body": p, "chart": chart,
+        slides.append({"kind": "point", "title": f"النقطة {i}", "body": sc.get("body", p), "chart": chart,
                        "meaning": sc["meaning"], "next": sc["next"], "speech": sc["speech"]})
     slides.append({"kind": "closing", "title": "الخلاصة", "body": story.get("closing", ""), "chart": None})
     for s in slides:
         if s["kind"] == "title":
-            s["speech"] = "أهلا. تعالى نبص على الداتا بتاعتك في دقيقة، ونشوف الأرقام معناها إيه لشغلك."
+            s["speech"] = "أهلا. تعالى نبص على الداتا بتاعتك، ونشوف الأرقام معناها إيه لشغلك."
         elif s["kind"] == "closing":
             s["speech"] = ("وفي الآخر. السؤال اللي يستاهل تكمله هو المكتوب على الشاشة. اسأله للتطبيق دلوقتي وشوف الإجابة." if "«" in s["body"]
                            else "ده أهم اللي ظهر. وتقدر تكمل بأسئلة أعمق من التطبيق.")

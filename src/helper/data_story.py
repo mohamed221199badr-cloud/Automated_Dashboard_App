@@ -16,7 +16,7 @@ from helper.suggested_questions import suggest_questions
 logger = logging.getLogger(__name__)
 
 LLMClient = Callable[[str], str]
-TITLE = "قصة البيانات في دقيقة"
+TITLE = "قصة البيانات"
 EMPTY = {"title": TITLE, "opening": "", "points": [], "closing": "", "text": "", "reworded": False}
 
 _AR_DIGITS = str.maketrans("٠١٢٣٤٥٦٧٨٩٫٬", "0123456789.,")
@@ -87,7 +87,7 @@ def _template(df: pd.DataFrame, num: pd.DataFrame, why: Optional[Dict]) -> Dict:
         extra.append(f"«{c0}» مجموعه {_f(s.sum())} ومتوسطه {_f(s.mean())}.")
     pts += extra[:2]
     pts = pts[:3]
-    opening = "تعالى نحكي قصة البيانات دي في دقيقة، من غير تعقيد."
+    opening = "تعالى نحكي قصة البيانات دي، من غير تعقيد."
     q = suggest_questions(df, llm_client=None, n=1)
     q = str(q[0]).replace(".", " ") if q else ""
     closing = (f"والسؤال اللي يستاهل نكمل بيه: «{q}»." if q else "ده أهم اللي ظهر، ونقدر نكمل بأسئلة أعمق.")

@@ -309,7 +309,7 @@ def test_story_point_speech_uses_the_same_figures_as_the_text():
     ch = next(x for x in slides if x["chart"] and x["chart"]["type"] == "first_last")
     pct = ch["chart"]["pct"]
     assert _has(ch["body"], abs(pct), 1) and sv.say(f"{abs(pct):.1f}", True) in ch["speech"]
-    wy = next(x for x in slides if "لو سألنا ليه" in x["body"])
+    wy = next(x for x in slides if "1,234.50" in x["body"])
     assert _has(wy["body"], 1234.5, 2) and sv.say("1234.50") in wy["speech"]
     first = slides[[x["kind"] for x in slides].index("point")]
     assert "فيها" in first["body"] or first["kind"] == "point"
@@ -324,3 +324,66 @@ def test_long_slide_text_is_never_cut_off():
     # bottom strip (under the dots row) must be background only: text never runs off the slide
     strip = img.crop((0, sv.H - 30, sv.W, sv.H)).convert("L")
     assert strip.getextrema()[1] - strip.getextrema()[0] < 40
+
+
+def _two_groups():
+    import numpy as np
+    rng = np.random.default_rng(9)
+    g = np.array(["yes"] * 60 + ["no"] * 140)
+    v = np.where(g == "yes", rng.uniform(80, 120, 200), rng.uniform(30, 50, 200)).round(2)
+    return pd.DataFrame({"flag": g, "amount": v})
+
+
+def test_two_group_columns_give_share_and_gap_findings_with_exact_numbers():
+    df = _two_groups()
+    ins = {i["title"]: i for i in sv.business_insights(df, None, sv._Names(), limit=5)}
+    tot = {}
+    cnt = {}
+    for g, v in zip(df["flag"], df["amount"]):
+        tot[g] = tot.get(g, 0.0) + v
+        cnt[g] = cnt.get(g, 0) + 1
+    grand = sum(tot.values())
+    top = max(tot, key=tot.get)
+    gap_ = ins["فرصة تستاهل تتجرب"]
+    hi, lo = max(tot[k] / cnt[k] for k in tot), min(tot[k] / cnt[k] for k in tot)
+    assert _has(gap_["body"], hi, 1) and _has(gap_["body"], lo, 1) and _has(gap_["body"], (hi - lo) / lo * 100, 1)
+    assert sv.say((hi - lo) / lo * 100, True) in gap_["speech"]
+    assert "خطر تركّز" not in ins  # 61% share of two groups is below the 75% bar, so no concentration is claimed
+    assert top in ("yes", "no")
+
+
+def test_two_group_share_is_claimed_only_above_the_bar():
+    import numpy as np
+    rng = np.random.default_rng(4)
+    g = np.array(["a"] * 40 + ["b"] * 160)
+    v = np.where(g == "a", rng.uniform(900, 1000, 200), rng.uniform(1, 5, 200)).round(2)
+    df = pd.DataFrame({"grp": g, "amount": v})
+    c = [i for i in sv.business_insights(df, None, sv._Names(), limit=5) if i["title"] == "خطر تركّز"][0]
+    share = v[g == "a"].sum() / v.sum() * 100
+    assert _has(c["body"], share, 1) and "فئتين" in c["body"] and "فئتين" in c["speech"]
+
+
+def test_column_names_are_spoken_the_same_on_every_slide():
+    df = pd.DataFrame({"zeta": [1.0, 2.5, 3.0, 9.0] * 10, "alpha": [5.0, 1.5, 8.0, 2.0] * 10, "g": list("abcd") * 10})
+    nm = sv._Names(df.columns)
+    assert nm.col("zeta") == "المؤشر الأول" and nm.col("alpha") == "المؤشر التاني" and nm.col("zeta") == "المؤشر الأول"
+
+
+def test_title_and_opening_do_not_promise_a_minute():
+    st = build_story(_dated())
+    assert "دقيقة" not in st["title"] + st["opening"]
+
+
+def test_no_statistics_jargon_anywhere_in_the_video_text():
+    banned = ("متوسط", "mean", "average", "median", "وسيط", "انحراف", "std", "مجموعه", "ومتوسطه")
+    for df in (_dated(), _skewed(), _two_groups(), _dated_big()):
+        for s_ in sv.build_slides(df, build_story(df, _why() if "date" in df.columns else None)):
+            txt = " ".join(str(s_.get(k, "")) for k in ("title", "body", "meaning", "next", "speech")) + str((s_.get("chart") or {}).get("title", ""))
+            assert not any(b in txt for b in banned), (b, txt)
+
+
+def test_total_slide_states_the_exact_total():
+    df = _skewed()
+    sl = sv.build_slides(df, build_story(df))
+    t = [x for x in sl if "إجمالي «" in x["body"] and "في الداتا كلها" in x["body"]]
+    assert t and _has(t[0]["body"], float(df["amount"].sum()), 0) or t and abs(_figs(t[0]["body"])[0] - df["amount"].sum()) < 0.6

@@ -97,3 +97,10 @@ def test_works_on_any_schema():
     })
     assert isinstance(suggest_questions(df1), list)
     assert isinstance(suggest_questions(df2), list)
+
+
+def test_zero_one_flags_and_ids_are_not_the_first_question():
+    df = pd.DataFrame({"flag": [0, 1] * 10, "id": range(20), "amount": [float(i % 7) + 1.5 for i in range(20)], "g": list("ab") * 10})
+    assert suggest_questions(df, n=1)[0] == "ما هو إجمالي amount؟"
+    only_flag = pd.DataFrame({"flag": [0, 1] * 10})
+    assert suggest_questions(only_flag, n=1)  # still answers when a flag is all there is
