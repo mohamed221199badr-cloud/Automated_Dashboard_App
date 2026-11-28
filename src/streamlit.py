@@ -157,10 +157,14 @@ div[data-testid="stVerticalBlock"]:has(> div[data-testid="element-container"] .a
         st.markdown(_WHY_CSS + '<span class="why-marker"></span>', unsafe_allow_html=True)
         st.markdown("### 🔍 ليه؟")
         st.caption("اختار رقم عايز تفهم تغيّر ليه (المؤشر) وطريقة تقسيمه (التصنيف)، وهنوريك أكتر 3 فئات أثّرت في التغيير. "
-                   "الأداة بتقارن النص التاني من الصفوف بالنص الأول، فهي أدق لما الصفوف مترتبة بالوقت.")
-        _num_cols = df.select_dtypes(include='number').columns.tolist()
+                   "الأداة بتقارن النص التاني من البيانات بالنص الأول (بترتيب التاريخ لو فيه عمود تاريخ).")
+        _num_cols = [c for c in df.select_dtypes(include='number').columns if df[c].dropna().nunique() > 2]  # skip 0/1 flags
         _cat_cols = [c for c in df.select_dtypes(include=['object','category']).columns if 2 <= df[c].nunique() <= 50]
-        if _num_cols and _cat_cols:
+        if not _num_cols:
+            st.caption("لازم عمود رقمي فيه تنوع (مش 0/1).")
+        elif not _cat_cols:
+            st.caption("الأداة دي محتاجة عمود تصنيفي (نص فيه من 2 الى 50 قيمة مختلفة).")
+        else:
             # sensible default: put columns that are not 0/1 flags or unique IDs first (all stay selectable)
             _good = [c for c in _num_cols if 2 < df[c].nunique() < len(df)]
             _num_cols = _good + [c for c in _num_cols if c not in _good]
@@ -169,28 +173,31 @@ div[data-testid="stVerticalBlock"]:has(> div[data-testid="element-container"] .a
             _d = _c2.selectbox("التصنيف (فئات)", _cat_cols, key="why_dim", help="العمود اللي هنقسّم عليه التغيير")
             _wsig = (df.shape, tuple(map(str, df.columns)))
             if st.button("اشرح التغيير", key="why_btn", type="primary"):
-                st.session_state["why_result"] = {"m": _m, "d": _d, "sig": _wsig, "res": explain_change(df, _m, _d, n=3)}
+                st.session_state["why_result"] = {"m": _m, "d": _d, "sig": _wsig, "res": explain_change(df, _m, _d, n=3)}  # {"mode","items"}
             _w = st.session_state.get("why_result")
             if _w and _w["sig"] == _wsig:  # the last result stays visible; it says which choice it belongs to
-                if _w["res"]:
-                    _top = _w["res"][0]
+                _items = _w["res"].get("items", [])
+                _temporal = _w["res"].get("mode") == "temporal"
+                if not _temporal:
+                    st.caption("⚠️ مفيش عمود تاريخ. دي مقارنة نصفين بالصفوف، مش تغير زمني.")
+                if _items:
+                    _top = _items[0]
                     st.markdown(f"أكبر تأثير على **{_w['m']}** جه من **{_top['category']}**: {_top['delta']:+,.2f}")
                     _rows = []
-                    for _r in _w["res"]:
+                    for _r in _items:
                         _cat = str(_r["category"])
                         for _ch in "\\`*_[]|<>~":
                             _cat = _cat.replace(_ch, "\\" + _ch)
                         _sign = "▲" if _r["delta"] > 0 else "▼" if _r["delta"] < 0 else "▬"
                         _rows.append(f"| {_sign} | {_cat} | {_r['delta']:+,.2f} | {_r['pct']:+.1f}% |")
                     st.markdown("| | الفئة | التغيير | النسبة من إجمالي النص الأول |\n|:--:|:--|--:|--:|\n" + "\n".join(_rows))
-                    st.caption(f"النتيجة دي لـ «{_w['m']}» حسب «{_w['d']}». ▲ زيادة و▼ نقص في النص التاني مقارنة بالأول. "
-                               "النسبة = حجم التغيير ÷ إجمالي المؤشر في النص الأول.")
+                    st.caption(f"النتيجة دي لـ «{_w['m']}» حسب «{_w['d']}». ▲ زيادة و▼ نقص في "
+                               + ("الفترة التانية مقارنة بالأولى (مترتبة بالتاريخ). " if _temporal else "النص التاني من الصفوف مقارنة بالأول. ")
+                               + "النسبة = حجم التغيير ÷ إجمالي المؤشر في النص الأول.")
                 else:
                     st.info("مش قادر أحسب التغيير للاختيار ده. جرّب مؤشر أو تصنيف تاني.")
                 if (_w["m"], _w["d"]) != (_m, _d):
                     st.caption("غيّرت الاختيار بعد آخر نتيجة. اضغط «اشرح التغيير» لتحديثها.")
-        else:
-            st.caption("الأداة دي محتاجة عمود رقمي وعمود تصنيفي (نص فيه من 2 الى 50 قيمة مختلفة).")
     st.header("1-Sample Of Data")
    
     st.dataframe(df.sample())
