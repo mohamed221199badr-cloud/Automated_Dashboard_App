@@ -243,14 +243,16 @@ def business_insights(d: pd.DataFrame, why: Optional[Dict], nm: "_Names", limit:
             if k >= 2 and tot.sum() > 0 and abs(tot.sum() - x_.sum()) <= 1e-9 * max(1.0, abs(x_.sum())):  # groups must cover every row
                 sh = tot / tot.sum() * 100
                 top, v = str(sh.index[0]), float(sh.iloc[0])
-                if v >= 1.5 * 100 / k:
+                rows_pct = float((d[g_] == sh.index[0]).sum() / d[g_].notna().sum() * 100)
+                # a big share only matters when the group earns more than its size explains
+                if v >= 1.5 * 100 / k and v - rows_pct >= 10:
                     out.append({"score": v / (100 / k), "title": "خطر تركّز",
-                                "body": f"«{top}» لوحدها بتمثل {v:.1f}% من إجمالي «{m_}»، من بين {k} {'فئتين' if k == 2 else 'فئات'} في «{g_}» (كل الصفوف داخلة في الحساب).",
+                                "body": f"«{top}» لوحدها بتمثل {v:.1f}% من إجمالي «{m_}» مع إنها {rows_pct:.1f}% بس من السجلات، من بين {k} {'فئتين' if k == 2 else 'فئات'} في «{g_}» (كل الصفوف داخلة في الحساب).",
                                 "chart": {"type": "bars", "title": f"نصيب كل فئة من إجمالي {m_} %", "kind": "pct",
                                           "items": [(str(i), float(t)) for i, t in sh.head(4).items()]},
                                 "meaning": "ده خطر وفرصة: لو الفئة دي اتأثرت الإجمالي هيتأثر جامد، ولو حميتها تحمي الجزء الأكبر من الرقم.",
                                 "next": "القرار: احمي الفئة دي، وجرّب مجهود صغير على الفئات التانية وقيّس النتيجة.",
-                                "speech": f"فئة واحدة بس، {nm.cat(top)}، بتمثل {say(v, True)} من إجمالي {mn_}. من بين {'فئتين بس' if k == 2 else say(k) + ' فئات'}. "
+                                "speech": f"فئة واحدة بس، {nm.cat(top)}، بتمثل {say(v, True)} من إجمالي {mn_}، مع إنها {say(rows_pct, True)} بس من السجلات. من بين {'فئتين بس' if k == 2 else say(k) + ' فئات'}. "
                                           "ده خطر لو الفئة دي اتأثرت، وفي نفس الوقت فرصة لو حميتها. القرار: احمي الفئة دي، وجرّب مجهود صغير على الفئات التانية وشوف النتيجة."})
             mean = d.assign(_v=x_).groupby(g_, dropna=True)["_v"].agg(["mean", "count"])
             mean = mean[mean["count"] >= 3].dropna().sort_values("mean", ascending=False)
@@ -462,7 +464,7 @@ def _chart(d, box, c: Dict):
             cy = top + row * i + row / 2
             bw = max((x1 - x0 - 330) * abs(v) / m, 8)
             bx1 = x1 - 200
-            _text(d, x1 - 28, cy - 18, lab[:16], 26, FG, 600)
+            _text(d, x1 - 28, cy - 18, lab if len(lab) <= 11 else lab[:10] + "…", 24, FG, 600)
             _rr(d, (bx1 - bw, cy - 20, bx1, cy + 20), 10, UP if v >= 0 else DOWN)
             val = f"{abs(v):.1f}%" if c["kind"] == "pct" else f"{abs(v):,.0f}"
             _text(d, bx1 - bw - 14, cy - 17, val + (" نقص" if v < 0 else ""), 24, FG, 700, anchor="ra")

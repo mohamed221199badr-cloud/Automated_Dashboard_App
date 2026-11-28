@@ -387,3 +387,18 @@ def test_total_slide_states_the_exact_total():
     sl = sv.build_slides(df, build_story(df))
     t = [x for x in sl if "إجمالي «" in x["body"] and "في الداتا كلها" in x["body"]]
     assert t and _has(t[0]["body"], float(df["amount"].sum()), 0) or t and abs(_figs(t[0]["body"])[0] - df["amount"].sum()) < 0.6
+
+
+def test_share_that_only_mirrors_group_size_is_not_a_finding():
+    import numpy as np
+    rng = np.random.default_rng(3)
+    g = np.array(["yes"] * 180 + ["no"] * 20)  # 'yes' is 90% of rows and ~90% of the money: nothing to see
+    df = pd.DataFrame({"grp": g, "amount": rng.uniform(10, 12, 200)})
+    assert not [i for i in sv.business_insights(df, None, sv._Names(), limit=5) if i["title"] == "خطر تركّز"]
+
+
+def test_concentration_states_the_group_size_next_to_its_share():
+    df = _skewed()
+    c = [i for i in sv.business_insights(df, None, sv._Names(), limit=5) if i["title"] == "خطر تركّز"][0]
+    rows_pct = (df["grp"] == "A").sum() / len(df) * 100
+    assert _has(c["body"], rows_pct, 1)
