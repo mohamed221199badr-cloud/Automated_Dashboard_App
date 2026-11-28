@@ -26,7 +26,8 @@ logger = logging.getLogger(__name__)
 W, H, S = 1280, 720, 2  # video size, drawing is done at S times and scaled down
 FONT_PATH = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "assets", "fonts", "Cairo.ttf")
 VOICES = ("ar-EG-ShakirNeural", "ar-EG-SalmaNeural")
-RATE = "-10%"
+RATE = "-6%"
+PITCH = "-2Hz"
 BG1, BG2, CARD = (11, 18, 38), (23, 37, 84), (30, 41, 80)
 FG, ACC, ACC2, MUT, UP, DOWN = (241, 245, 249), (56, 189, 248), (167, 139, 250), (148, 163, 184), (52, 211, 153), (248, 113, 113)
 
@@ -84,6 +85,225 @@ def speech_text(t: str) -> str:
     return re.sub(r"\s+", " ", t).strip()
 
 
+# ---------- spoken script: short colloquial sentences, business meaning, rounded numbers ----------
+_ORD = ["الأول", "التاني", "التالت"]
+
+
+def _num(x) -> float:
+    return float(str(x).replace(",", "").rstrip("."))
+
+
+def say(x, pct: bool = False) -> str:
+    """Number as spoken Egyptian Arabic. Rounds like a person would and says 'حوالي' whenever the spoken value differs
+    from the figure shown on screen, so speech is never more precise or different than the screen."""
+    v = _num(x)
+    a = abs(v)
+    if a >= 1000:
+        mag = 10 ** (len(str(int(a))) - 2)
+        r_ = int(round(a / mag) * mag)
+    elif a < 10 and a != int(a):
+        r_ = round(a, 1)
+    else:
+        r_ = round(a)
+    tok = f"{r_:.1f}" if isinstance(r_, float) and r_ != int(r_) else f"{int(r_)}"
+    out = ("حوالي " if abs(r_ - a) > 1e-9 else "") + speak_number(tok)
+    return out + (" في المية" if pct else "")
+
+
+class _Names:
+    """Latin column names sound odd in an Arabic voice, so the voice says 'the first indicator' while the screen shows the name."""
+    def __init__(self):
+        self.seen = []
+
+    def col(self, name: str) -> str:
+        if re.search(r"[\u0600-\u06FF]", name):
+            return name
+        if name not in self.seen:
+            self.seen.append(name)
+        i = self.seen.index(name)
+        return "المؤشر " + (_ORD[i] if i < 3 else "ده")
+
+    @staticmethod
+    def cat(name: str) -> str:
+        return name if re.search(r"[\u0600-\u06FF]", name) else "الفئة دي"
+
+
+def _script(i: int, p: str, nm: "_Names", d: pd.DataFrame) -> Dict:
+    """(meaning, next, speech) for one story point; every number is parsed back out of the code-built text."""
+    m = re.search(r"فيها ([\d,]+) صف و([\d,]+) عمود، منهم ([\d,]+) رقمي، ونسبة القيم الناقصة ([\d.]+)%", p)
+    if m:
+        rows, cols, k, miss = m.groups()
+        none_missing = not bool(d.isna().to_numpy().any())  # exact, not the rounded % shown in the text
+        tiny = (not none_missing) and _num(miss) == 0
+        meaning = ("مفيش قيم ناقصة، يعني الأرقام مبنية على داتا كاملة." if none_missing
+                   else "فيه قيم ناقصة قليلة جدا، فالأرقام تقريبا كاملة." if tiny
+                   else "فيه قيم ناقصة، فالأرقام ممكن تتأثر بيها.")
+        nxt = "اتأكد إن الأعمدة دي هي اللي بتقيس شغلك فعلا."
+        def cnt(n, a, b, c=None):
+            q = int(_num(n))
+            return a if q == 1 else (c or f"{say(n)} {a}") if q == 2 and c else f"{say(n)} {b if 3 <= q <= 10 else a}"
+        kk = int(_num(k))
+        ksp = ("ومفيش فيها أعمدة أرقام تتحسب. " if kk == 0 else "منهم عمود واحد بس أرقام. " if kk == 1
+               else f"منهم {say(k)} أعمدة أرقام تقدر تحسب عليها. ")
+        sp = (f"عندك {cnt(rows, 'صف', 'صفوف')} و{cnt(cols, 'عمود', 'أعمدة', 'عمودين')}. " + ksp
+              + ("ومفيش قيم ناقصة، يعني الأرقام مبنية على داتا كاملة. " if none_missing
+                 else "وفيه قيم ناقصة قليلة جدا. " if tiny else f"وفيه {say(miss, True)} قيم ناقصة، فخد الأرقام بحذر. ") + nxt)
+        return {"meaning": meaning, "next": nxt, "speech": sp}
+    if "أكبر التغيرات" in p:
+        items = re.findall(r"«(.+?)» (زاد|قلّ|ثبت) بنسبة ([\d.]+)%", p)
+        if items:
+            parts = []
+            for c, d, v in items[:3]:
+                parts.append(f"{nm.col(c)} {'زاد' if d == 'زاد' else 'قل' if d == 'قلّ' else 'ثبت'}" + ("" if d == "ثبت" else f" {say(v, True)}"))
+            meaning = "ده اتجاه من أول قيمة لآخر قيمة، مش تفسير للسبب."
+            nxt = "ابدأ بأكبر مؤشر اتغيّر واسأل إيه اللي اتغير في الفترة دي."
+            return {"meaning": meaning, "next": nxt,
+                    "speech": "من أول الفترة لآخرها. " + ". و".join(parts) + ". ده اتجاه مش تفسير. " + nxt}
+    if "لو سألنا ليه" in p:
+        w = re.search(r"«(.+?)» اتغيّر؟ أكبر تأثير جه من «(.+?)» بتغيير ([+-][\d,.]+)", p)
+        if w:
+            mm, cat, dl = w.groups()
+            halves = "مش تغيّر زمني" in p
+            meaning = ("ده تقسيم للصفوف نصين مش زمن، فاعتبره إشارة مش حكم." if halves
+                       else "الفئة دي أكتر واحدة بتحرك الرقم، فهي أول مكان تدور فيه.")
+            nxt = "قارنها بالباقي وشوف إيه اللي مختلف فيها."
+            dirw = "زيادة" if _num(dl) > 0 else "نقص"
+            return {"meaning": meaning, "next": nxt,
+                    "speech": f"لو عايز تعرف ليه {nm.col(mm)} اتغيّر. أكبر تأثير كان من {nm.cat(cat)}، {dirw} {say(dl.lstrip('+-'))}. "
+                              + meaning + " " + nxt}
+    if "فيه قيمة تستاهل" in p:
+        a = re.search(r"«(.+?)» في الصف رقم ([\d,]+) وقيمتها ([+-]?[\d,.]+)", p)
+        if a:
+            meaning = "قيمة بعيدة عن الباقي: ممكن تكون فرصة أو غلطة إدخال."
+            nxt = "راجع الصف ده بنفسك قبل ما تبني عليه قرار."
+            return {"meaning": meaning, "next": nxt,
+                    "speech": f"فيه قيمة غريبة في {nm.col(a.group(1))}، في الصف رقم {say(a.group(2))}، وقيمتها {say(a.group(3))}. " + meaning + " " + nxt}
+    t = re.search(r"«(.+?)» مجموعه ([+-]?[\d,.]+) ومتوسطه ([+-]?[\d,.]+)", p)
+    if t:
+        meaning = "المتوسط بيديك الحجم المعتاد للقيمة دي."
+        nxt = "قارن أي رقم جديد بالمتوسط عشان تعرف لو بقى أعلى أو أقل من العادي."
+        return {"meaning": meaning, "next": nxt,
+                "speech": f"{nm.col(t.group(1))} مجموعه {say(t.group(2))}، ومتوسطه {say(t.group(3))}. " + meaning + " " + nxt}
+    return {"meaning": "", "next": "", "speech": speech_text(p)}
+
+
+# ---------- "what you may have missed": insights computed by pandas only, no causes claimed ----------
+def _metric_and_group(d: pd.DataFrame, num: pd.DataFrame, why: Optional[Dict]):
+    m = (why or {}).get("m")
+    if m not in num.columns:
+        m = None
+        for c in num.columns:
+            s = num[c].dropna()
+            if s.nunique() > 2 and not (pd.api.types.is_integer_dtype(num[c]) and s.nunique() == len(s)):
+                m = c
+                break
+    g = (why or {}).get("d")
+    if g not in d.columns or not (2 <= d[g].nunique() <= 12):
+        g = None
+        for c in d.columns:
+            if c != m and not pd.api.types.is_numeric_dtype(d[c]) and not pd.api.types.is_datetime64_any_dtype(d[c]) and 2 <= d[c].nunique() <= 12:
+                g = c
+                break
+    return m, g
+
+
+def business_insights(d: pd.DataFrame, why: Optional[Dict], nm: "_Names", limit: int = 2) -> List[Dict]:
+    """Facts a owner may not have noticed (concentration, gap between groups, few rows driving the total).
+    Every number is computed here with pandas; nothing says why it happens."""
+    out = []
+    try:
+        num = d.select_dtypes(include="number").replace([np.inf, -np.inf], np.nan)
+        m, g = _metric_and_group(d, num, why)
+        if m is None:
+            return []
+        mn = nm.col(str(m))
+        x = num[m]
+        if x.notna().sum() < 20:
+            return []
+        if g is not None and (x.dropna() >= 0).all() and x.sum() > 0:
+            tot = d.assign(_v=x).groupby(g, dropna=True)["_v"].sum().sort_values(ascending=False)
+            k = len(tot)
+            if k >= 3 and tot.sum() > 0 and abs(tot.sum() - x.sum()) <= 1e-9 * max(1.0, abs(x.sum())):  # groups must cover every row
+                sh = tot / tot.sum() * 100
+                top, v = str(sh.index[0]), float(sh.iloc[0])
+                if v >= 1.5 * 100 / k:
+                    out.append({"score": v / (100 / k), "title": "خطر تركّز",
+                                "body": f"«{top}» لوحدها بتمثل {v:.1f}% من إجمالي «{m}»، من بين {k} فئات في «{g}» (كل الصفوف داخلة في الحساب).",
+                                "chart": {"type": "bars", "title": f"نصيب كل فئة من إجمالي {m} %", "kind": "pct",
+                                          "items": [(str(i), float(t)) for i, t in sh.head(4).items()]},
+                                "meaning": "ده خطر وفرصة: لو الفئة دي اتأثرت الإجمالي هيتأثر جامد، ولو حميتها تحمي الجزء الأكبر من الرقم.",
+                                "next": "القرار: احمي الفئة دي، وجرّب مجهود صغير على الفئات التانية وقيّس النتيجة.",
+                                "speech": f"فئة واحدة بس، {nm.cat(top)}، بتمثل {say(v, True)} من إجمالي {mn}. من بين {say(k)} فئات. "
+                                          "ده خطر لو الفئة دي اتأثرت، وفي نفس الوقت فرصة لو حميتها. القرار: احمي الفئة دي، وجرّب مجهود صغير على الفئات التانية وشوف النتيجة."})
+            mean = d.assign(_v=x).groupby(g, dropna=True)["_v"].agg(["mean", "count"])
+            mean = mean[mean["count"] >= 3].dropna().sort_values("mean", ascending=False)
+            if len(mean) >= 2 and mean["mean"].iloc[-1] > 0:
+                hi, lo = float(mean["mean"].iloc[0]), float(mean["mean"].iloc[-1])
+                gap = (hi - lo) / lo * 100
+                if gap >= 15:
+                    out.append({"score": min(gap / 30, 3.0), "title": "فرصة تستاهل تتجرب",
+                                "body": f"متوسط «{m}» في «{mean.index[0]}» هو {hi:,.1f}، وفي «{mean.index[-1]}» هو {lo:,.1f}. المتوسط الأعلى أكبر من الأقل بنسبة {gap:.1f}% (الفئات اللي فيها 3 صفوف على الأقل).",
+                                "chart": {"type": "bars", "title": f"متوسط {m} لكل فئة", "kind": "abs",
+                                          "items": [(str(i), float(v)) for i, v in mean["mean"].head(4).items()]},
+                                "meaning": "فيه فرق كبير بين الفئات. لو قرّبت الأضعف من الأعلى ممكن النتايج تتحسن، وده مش مضمون، تستاهل تتجرب.",
+                                "next": "القرار: جرّب على فئة ضعيفة نفس اللي بيشتغل في الأعلى، وقارن النتيجة. الداتا مش بتقول سبب الفرق.",
+                                "speech": f"متوسط {mn} في أعلى فئة {say(hi)}، وفي أقل فئة {say(lo)}. يعني الأعلى أكبر من الأقل بنسبة {say(gap, True)}. "
+                                          "لو قرّبت الأضعف من الأعلى ممكن النتايج تتحسن، ده مش مضمون وتستاهل تتجرب. القرار: جرّب على فئة ضعيفة نفس اللي بيشتغل في الأعلى وقارن النتيجة. والداتا مش بتقول سبب الفرق."})
+        xs = x.dropna()
+        if len(xs) >= 20 and (xs >= 0).all() and xs.sum() > 0:
+            n_top = max(1, int(round(len(xs) * 0.2)))
+            share = float(xs.sort_values(ascending=False).head(n_top).sum() / xs.sum() * 100)
+            if share >= 50:
+                out.append({"score": share / 40, "title": "فين الفلوس متركزة",
+                            "body": f"أعلى 20% من الصفوف اللي ليها قيمة ({n_top:,} صف) بتجيب {share:.1f}% من إجمالي «{m}».",
+                            "chart": {"type": "stat", "big": f"{share:.0f}%"},
+                            "meaning": "الفلوس متركزة في عدد قليل من الصفوف، يعني حمايتهم أهم من أي حاجة تانية.",
+                            "next": "القرار: اعرف مين الصفوف دي واحميها، وجرّب تعمل منها أكتر.",
+                            "speech": f"أعلى {say(20)} في المية من الصفوف، يعني {say(n_top)} صف، بتجيب {say(share, True)} من إجمالي {mn}. "
+                                      "يعني الفلوس متركزة في عدد قليل. القرار: اعرف مين دول واحميهم، وجرّب تعمل منهم أكتر."})
+        if len(xs) >= 20 and xs.sum() > 0 and (xs >= 0).all():
+            q1, q3 = xs.quantile(0.25), xs.quantile(0.75)
+            hi_cut = q3 + 3 * (q3 - q1)
+            big = xs[xs > hi_cut]
+            if 1 <= len(big) <= len(xs) * 0.05:
+                row_pct, tot_pct = len(big) / len(xs) * 100, float(big.sum() / xs.sum() * 100)
+                if tot_pct >= 2 * row_pct:
+                    out.append({"score": tot_pct / max(row_pct, 0.1) / 3, "title": "اتأكد قبل ما تقرر",
+                                "body": f"{len(big):,} صف بس ({row_pct:.1f}% من الصفوف اللي ليها قيمة) قيمهم بعيدة جدا عن الباقي في «{m}»، وبيمثلوا {tot_pct:.1f}% من الإجمالي.",
+                                "chart": {"type": "stat", "big": f"{tot_pct:.0f}%"},
+                                "meaning": "شوية صفوف قليلة بتحرك جزء كبير من الإجمالي. لو حقيقية فهي فرصة، ولو غلط فهي بتضلل قراراتك.",
+                                "next": "القرار: راجع الصفوف دي قبل ما تبني عليها. لو حقيقية ركّز عليها، ولو غلط صححها.",
+                                "speech": f"{say(len(big))} صف بس، يعني {say(row_pct, True)} من الصفوف، قيمهم بعيدة جدا عن الباقي في {mn}. "
+                                          f"ومع ذلك بيمثلوا {say(tot_pct, True)} من الإجمالي. لو حقيقية فهي فرصة، ولو غلط فهي بتضلل قراراتك. القرار: راجعها قبل ما تبني عليها."})
+        dc = _date_col(d)
+        if dc is not None and (x.dropna() >= 0).all():
+            dv = d[dc].dropna()
+            per = d.assign(_v=x).dropna(subset=[dc]).groupby(d[dc].dt.to_period("M"))["_v"].sum()
+            if len(per) >= 2:  # a partial first or last month would fake a drop: keep only full months
+                if dv.min().day > 1:
+                    per = per.iloc[1:]
+                if dv.max().day < dv.max().days_in_month:
+                    per = per.iloc[:-1]
+            if len(per) >= 4:
+                chg = per.pct_change().replace([np.inf, -np.inf], np.nan).dropna() * 100
+                if len(chg) and chg.min() <= -10:
+                    wp = chg.idxmin()
+                    prev = per.shift(1)[wp]
+                    out.append({"score": min(abs(float(chg.min())) / 15, 3.0), "title": "إنذار في الأرقام",
+                                "body": f"أكبر هبوط في «{m}» كان في {wp}: إجمالي الشهر نزل {abs(chg.min()):.1f}% عن الشهر اللي قبله ({prev:,.1f} ثم {per[wp]:,.1f}).",
+                                "chart": {"type": "bars", "title": f"إجمالي {m} لكل شهر", "kind": "abs",
+                                          "items": [(str(i), float(v)) for i, v in per.tail(4).items()]},
+                                "meaning": "ده خطر: نقطة هبوط واضحة في الأرقام. الداتا مش بتقول سببه.",
+                                "next": "القرار: دوّر على اللي اتغير في الشهر ده، وشوف هل الرقم رجع بعدها قبل ما تقرر.",
+                                "speech": f"أكبر هبوط في إجمالي {mn} كان في شهر واحد، نزل {say(abs(chg.min()), True)} عن الشهر اللي قبله. "
+                                          "ده خطر، والداتا مش بتقول السبب. القرار: دوّر على اللي اتغير في الشهر ده، وشوف هل الرقم رجع بعدها."})
+    except Exception:  # noqa: BLE001
+        logger.warning("insights failed", exc_info=True)
+        return []
+    out.sort(key=lambda i: -i["score"])
+    return [{k: v for k, v in i.items() if k != "score"} for i in out[:limit]]
+
+
 # ---------- slide specs (no drawing, easy to test) ----------
 def _date_col(df: pd.DataFrame):
     for c in df.columns:
@@ -102,6 +322,9 @@ def build_slides(df: pd.DataFrame, story: Dict, why: Optional[Dict] = None) -> L
     top = _top_kpis(num, _changes(d, num))
     date = _date_col(d)
     slides = [{"kind": "title", "title": story.get("title", ""), "body": story.get("opening", ""), "chart": None}]
+    nm = _Names()
+    for ins in business_insights(d, why, nm, limit=2):  # the finding the owner probably missed leads
+        slides.append({"kind": "point", **ins})
     for i, p in enumerate(story["points"], 1):
         chart = None
         if "أكبر التغيرات" in p and top:
@@ -123,10 +346,16 @@ def build_slides(df: pd.DataFrame, story: Dict, why: Optional[Dict] = None) -> L
             m = re.search(_NUM_RE, p)
             if m:
                 chart = {"type": "stat", "big": m.group(0)}
-        slides.append({"kind": "point", "title": f"النقطة {i}", "body": p, "chart": chart})
+        sc = _script(i, p, nm, d)
+        slides.append({"kind": "point", "title": f"النقطة {i}", "body": p, "chart": chart,
+                       "meaning": sc["meaning"], "next": sc["next"], "speech": sc["speech"]})
     slides.append({"kind": "closing", "title": "الخلاصة", "body": story.get("closing", ""), "chart": None})
     for s in slides:
-        s["speech"] = speech_text(f"{s['title']}. {s['body']}" if s["kind"] == "title" else s["body"])
+        if s["kind"] == "title":
+            s["speech"] = "أهلا. تعالى نبص على الداتا بتاعتك في دقيقة، ونشوف الأرقام معناها إيه لشغلك."
+        elif s["kind"] == "closing":
+            s["speech"] = ("وفي الآخر. السؤال اللي يستاهل تكمله هو المكتوب على الشاشة. اسأله للتطبيق دلوقتي وشوف الإجابة." if "«" in s["body"]
+                           else "ده أهم اللي ظهر. وتقدر تكمل بأسئلة أعمق من التطبيق.")
     return [s for s in slides if s["body"]]
 
 
@@ -256,9 +485,25 @@ def render_slide(slide: Dict, idx: int, total: int):
         if chart:
             _chart(d, (60, 140, 640, 640), chart)
         y = 175
-        for line in _wrap(slide["body"], 34, text_w, 500)[:9]:
-            _text(d, W - 70, y, line, 34, FG, 500)
-            y += 56
+        extras = [(lab + slide[k], col) for lab, k, col in (("معناها: ", "meaning", ACC2), ("بعد كده: ", "next", ACC)) if slide.get(k)]
+        limit_y = H - 70
+        for bs, es in ((32, 28), (30, 26), (28, 24), (26, 22), (24, 20), (22, 18)):  # shrink until ALL text fits: never cut a sentence
+            if not extras:
+                bs = 34
+            blines = _wrap(slide["body"], bs, text_w, 500)
+            elines = [(ln, c) for t_, c in extras for ln in _wrap(t_, es, text_w, 500)]
+            need = 175 + len(blines) * (bs + 20) + (14 + len(elines) * (es + 16) if elines else 0)
+            if need <= limit_y or bs == 22:
+                break
+        y = 175
+        for line in blines:
+            _text(d, W - 70, y, line, bs, FG, 500)
+            y += bs + 20
+        if elines:
+            y += 14
+            for ln, c in elines:
+                _text(d, W - 70, y, ln, es, c, 500)
+                y += es + 16
     return img.resize((W, H), Image.LANCZOS)
 
 
@@ -269,7 +514,7 @@ def _edge_once(text: str, out: str, voice: str) -> bool:
 
     def run():
         try:
-            asyncio.run(edge_tts.Communicate(text, voice, rate=RATE).save(out))
+            asyncio.run(edge_tts.Communicate(text, voice, rate=RATE, pitch=PITCH).save(out))
         except Exception as e:  # noqa: BLE001
             err.append(e)
 
@@ -341,10 +586,10 @@ def make_story_video(df: pd.DataFrame, story: Dict, why: Optional[Dict] = None, 
                         raise VideoError("voice file is empty")
                     dur = _probe_duration(ff, mp3) + 1.0
                     ain = ["-i", mp3]
-                fc = (f"[0:v]fps=25,fade=t=in:d=0.5,fade=t=out:st={dur - 0.5:.2f}:d=0.5[v];"
+                fc = (f"[0:v]fps=15,fade=t=in:d=0.5,fade=t=out:st={dur - 0.5:.2f}:d=0.5[v];"
                       f"[1:a]adelay=500|500,apad,atrim=0:{dur:.2f},afade=t=out:st={dur - 0.4:.2f}:d=0.4[a]")
                 r = subprocess.run([ff, "-y", "-loglevel", "error", "-loop", "1", "-t", f"{dur:.2f}", "-i", png, *ain,
-                                    "-filter_complex", fc, "-map", "[v]", "-map", "[a]", "-c:v", "libx264",
+                                    "-filter_complex", fc, "-map", "[v]", "-map", "[a]", "-c:v", "libx264", "-preset", "ultrafast", "-tune", "stillimage", "-crf", "26",
                                     "-pix_fmt", "yuv420p", "-c:a", "aac", seg], capture_output=True, text=True, timeout=120)
                 if r.returncode != 0 or not os.path.exists(seg):
                     raise VideoError("ffmpeg failed on a slide: " + r.stderr[-200:])

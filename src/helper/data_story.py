@@ -50,6 +50,22 @@ def _why_point(why: Optional[Dict]) -> Optional[str]:
         return None
 
 
+def _business_col(num: pd.DataFrame):
+    """First numeric column that is a real measure: not a 0/1 flag and not a row counter / ID."""
+    cols = _measure_cols(num)
+    return cols[0] if cols else None
+
+
+def _measure_cols(num: pd.DataFrame) -> list:
+    out = []
+    for c in num.columns:
+        s = num[c].dropna()
+        if s.nunique() <= 2 or (pd.api.types.is_integer_dtype(num[c]) and s.nunique() == len(s)):
+            continue
+        out.append(c)
+    return out
+
+
 def _template(df: pd.DataFrame, num: pd.DataFrame, why: Optional[Dict]) -> Dict:
     miss = df.isna().to_numpy().mean() * 100
     chg = _changes(df, num)
@@ -62,12 +78,13 @@ def _template(df: pd.DataFrame, num: pd.DataFrame, why: Optional[Dict]) -> Dict:
     w = _why_point(why)
     if w:
         extra.append(w)
-    a = _anomaly(num)
+    a = _anomaly(num[_measure_cols(num)]) if _measure_cols(num) else None
     if a:
         extra.append(a)
-    c0 = num.columns[0]
-    s = num[c0].dropna()
-    extra.append(f"«{c0}» مجموعه {_f(s.sum())} ومتوسطه {_f(s.mean())}.")
+    c0 = _business_col(num)
+    s = num[c0].dropna() if c0 is not None else pd.Series(dtype=float)
+    if c0 is not None and len(s):
+        extra.append(f"«{c0}» مجموعه {_f(s.sum())} ومتوسطه {_f(s.mean())}.")
     pts += extra[:2]
     pts = pts[:3]
     opening = "تعالى نحكي قصة البيانات دي في دقيقة، من غير تعقيد."
