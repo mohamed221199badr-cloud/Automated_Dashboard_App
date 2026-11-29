@@ -24,6 +24,7 @@ from app.data.sql import ReadOnlyDB, SQLConnectionError
 from app.security.sql_guard import SQLNotAllowed
 from helper.config import get_settings
 from helper.auto_briefing import generate_briefing
+from helper.anomaly import detect_anomalies
 from helper.suggested_questions import suggest_questions
 from helper.explain_change import explain_change
 from helper.data_story import build_story
@@ -156,6 +157,23 @@ div[data-testid="stVerticalBlock"]:has(> div[data-testid="element-container"] .a
             st.markdown(f'<div class="ar-brief">{html.escape(_cached_briefing(df))}</div>', unsafe_allow_html=True)
         except Exception:
             st.caption("تعذر إنشاء الملخص السريع.")
+    try:  # anomalies: fixed z-score code, no LLM; if anything fails the section is skipped
+        _anomalies = detect_anomalies(df, max_items=5)
+        if _anomalies:
+            with st.expander(f"⚠️ شواذ محتملة ({len(_anomalies)})", expanded=False):
+                for _a in _anomalies:
+                    _badge = "🔴" if _a["severity"] == "high" else "🟡"
+                    st.write(
+                        f"{_badge} {_a['column']} — قيمة {_a['value']:.2f} "
+                        f"(انحراف {_a['zscore']:+.1f}σ) في الصف {_a['row_index']}"
+                    )
+                st.caption(
+                    "القيم دي بعيدة إحصائيًا عن المتوسط. قد تكون خطأ إدخال أو حدث حقيقي يستحق النظر."
+                )
+        else:
+            st.caption("✅ لم نرصد شواذ إحصائية واضحة.")
+    except Exception:
+        pass
     with st.container():
         st.markdown(_WHY_CSS + '<span class="why-marker"></span>', unsafe_allow_html=True)
         st.markdown("### 🔍 ليه؟")
