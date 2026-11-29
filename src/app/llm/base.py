@@ -19,7 +19,7 @@ class LLMClient(Protocol):
     @property
     def available(self) -> bool: ...
 
-    def generate(self, prompt: str, max_output_tokens: int = 800) -> LLMResult: ...
+    def generate(self, prompt: str, max_output_tokens: int = 800, system_instruction: Optional[str] = None) -> LLMResult: ...
 
 
 class NullClient:
@@ -27,7 +27,7 @@ class NullClient:
     name = "none"
     available = False
 
-    def generate(self, prompt: str, max_output_tokens: int = 800) -> LLMResult:
+    def generate(self, prompt: str, max_output_tokens: int = 800, system_instruction: Optional[str] = None) -> LLMResult:
         raise LLMError("No LLM is configured (GOOGLE_API_KEY is not set).")
 
 
@@ -39,7 +39,7 @@ class FakeClient:
     def __init__(self, reply="", error: Optional[Exception] = None):
         self.reply, self.error, self.prompts = reply, error, []
 
-    def generate(self, prompt: str, max_output_tokens: int = 800) -> LLMResult:
+    def generate(self, prompt: str, max_output_tokens: int = 800, system_instruction: Optional[str] = None) -> LLMResult:
         self.prompts.append(prompt)
         if self.error:
             raise self.error
