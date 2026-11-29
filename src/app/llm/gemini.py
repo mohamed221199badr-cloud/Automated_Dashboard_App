@@ -1,4 +1,6 @@
 """Gemini behind the LLMClient interface. The SDK is imported lazily so the app starts without it or without a key."""
+from __future__ import annotations
+
 from app.llm.base import LLMClient, LLMError, LLMResult, NullClient
 
 
@@ -12,14 +14,15 @@ class GeminiClient:
     def available(self) -> bool:
         return bool(self._api_key)
 
-    def generate(self, prompt: str, max_output_tokens: int = 800) -> LLMResult:
+    def generate(self, prompt: str, max_output_tokens: int = 800, system_instruction: str | None = None) -> LLMResult:
         try:
             import google.generativeai as genai
 
             genai.configure(api_key=self._api_key)
+            kwargs = {"system_instruction": system_instruction} if system_instruction else {}
             model = genai.GenerativeModel(
                 model_name=self.model,
-                generation_config={"temperature": 0.2, "max_output_tokens": max_output_tokens})
+                generation_config={"temperature": 0.2, "max_output_tokens": max_output_tokens}, **kwargs)
             resp = model.generate_content(prompt, request_options={"timeout": self._timeout})
             text = resp.text
         except Exception as e:  # SDK/network/quota/safety block: never leak the key or a stack trace to the UI
